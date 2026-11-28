@@ -1,0 +1,80 @@
+# Copilot PC voice: offline Windows speech recognition (en-US) with a closed 737 phraseology grammar.
+# Works with X-Plane in full screen: hold RIGHT CTRL to talk, or start the phrase with "copilot".
+# Each recognised phrase goes to the copilot server (http://localhost:8790/api/cmd), which acts and reads back.
+param([double]$MinConfidence = 0.55, [string]$Server = 'http://localhost:8790')
+Add-Type -AssemblyName System.Speech
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Tecla { [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk); }
+'@
+function Ch([string[]]$items) { New-Object System.Speech.Recognition.Choices -ArgumentList (, $items) }
+function GB() { New-Object System.Speech.Recognition.GrammarBuilder }
+function Seq($a, $b, $c) { $g = GB; foreach ($x in @($a, $b, $c)) { if ($null -ne $x) { if ($x -is [string]) { $g.Append($x) } else { $g.Append($x) } } }; $g }
+
+function Digits([int]$min, [int]$max) { $g = GB; $g.Append((Ch @('zero','one','two','three','four','five','six','seven','eight','nine','niner')), $min, $max); $g }
+
+$fixed = @(
+  'gear up','gear down','gear off',
+  'flaps up','flaps one','flaps two','flaps five','flaps ten','flaps fifteen','flaps twenty five','flaps thirty','flaps forty',
+  'L NAV','V NAV','level change','heading select','command A','autopilot engage',
+  'landing lights on','landing lights off','taxi light on','taxi light off','strobes on','strobes off','position lights steady','position lights off',
+  'beacon on','beacon off','logo light on','logo light off','wing lights on','wing lights off','runway turnoff lights on','runway turnoff lights off',
+  'speedbrake arm','arm speedbrake','speedbrake down',
+  'autobrake RTO','autobrake off','autobrake one','autobrake two','autobrake three','autobrake max',
+  'transponder standby','transponder TA only','transponder TA RA','transponder T A R A','TCAS TA RA',
+  'seatbelts on','seatbelts off','seatbelts auto','altimeter standard','set standard','start APU',
+  'parking brake set','parking brake release'
+)
+foreach ($n in 'before start','before takeoff','approach','landing','shutdown') { $fixed += "$n checklist" }
+foreach ($n in 'before start','before taxi','before takeoff','after takeoff','approach','after landing','shutdown') { $fixed += "$n flow" }
+
+# SRGS XML grammar (stable with System.Speech): digits rule, numeric commands and fixed phrases.
+function X([string]$s) { [System.Security.SecurityElement]::Escape($s) }
+$frases = ($fixed | ForEach-Object { "<item>$(X $_)</item>" }) -join ''
+$srgs = @"
+<grammar version="1.0" xml:lang="en-US" root="ROOT" mode="voice" xmlns="http://www.w3.org/2001/06/grammar">
+ <rule id="D"><one-of><item>zero</item><item>one</item><item>two</item><item>three</item><item>four</item><item>five</item><item>six</item><item>seven</item><item>eight</item><item>nine</item><item>niner</item></one-of></rule>
+ <rule id="CMD"><one-of>
+  $frases
+  <item>speed <item repeat="3"><ruleref uri="#D"/></item></item>
+  <item>heading <item repeat="3"><ruleref uri="#D"/></item></item>
+  <item>flight level <item repeat="2-3"><ruleref uri="#D"/></item></item>
+  <item>altitude <item repeat="1-2"><ruleref uri="#D"/></item> thousand <item repeat="0-1"><ruleref uri="#D"/> hundred</item></item>
+  <item>squawk <item repeat="4"><ruleref uri="#D"/></item></item>
+  <item>QNH <item repeat="4"><ruleref uri="#D"/></item></item>
+  <item>altimeter <item repeat="4"><ruleref uri="#D"/></item></item>
+  <item>minimums <item repeat="3-4"><ruleref uri="#D"/></item></item>
+ </one-of></rule>
+ <rule id="WAKE" scope="public"><item>copilot</item><ruleref uri="#CMD"/></rule>
+ <rule id="PTT" scope="public"><ruleref uri="#CMD"/></rule>
+ <rule id="ROOT" scope="public"><ruleref uri="#WAKE"/></rule>
+</grammar>
+"@
+function Gram([string]$rule) {
+  $doc = New-Object System.Speech.Recognition.SrgsGrammar.SrgsDocument ([System.Xml.XmlReader]::Create((New-Object System.IO.StringReader $srgs)))
+  $doc.Root = $doc.Rules[$rule]
+  New-Object System.Speech.Recognition.Grammar -ArgumentList $doc
+}
+# Grammar 1: "copilot <command>" always listening. Grammar 2: "<command>" only while RIGHT CTRL is held.
+$gramWake = Gram 'WAKE'; $gramWake.Name = 'wake'
+$gramPtt = Gram 'PTT'; $gramPtt.Name = 'ptt'; $gramPtt.Enabled = $false
+$rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine (New-Object System.Globalization.CultureInfo 'en-US')
+$rec.LoadGrammar($gramWake); $rec.LoadGrammar($gramPtt)
+try { $rec.SetInputToDefaultAudioDevice() } catch { Write-Host 'No microphone found. Plug in a headset or USB microphone and run again.'; exit 1 }
+
+Register-ObjectEvent -InputObject $rec -EventName SpeechRecognized -SourceIdentifier 'fala' | Out-Null
+$rec.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
+Write-Host 'Copilot voice ready: hold RIGHT CTRL and talk, or say "copilot ..."'
+$segurando = $false
+while ($true) {
+  $tecla = ([Tecla]::GetAsyncKeyState(0xA3) -band 0x8000) -ne 0   # VK_RCONTROL
+  if ($tecla -ne $segurando) { $segurando = $tecla; $gramPtt.Enabled = $tecla; if ($tecla) { [console]::Beep(880, 60) } }
+  $e = Wait-Event -SourceIdentifier 'fala' -Timeout 0.05
+  if ($e) {
+    $r = $e.SourceEventArgs.Result; Remove-Event -EventIdentifier $e.EventIdentifier
+    $texto = $r.Text -replace '^copilot\s+', ''
+    if ($r.Confidence -lt $MinConfidence) { Write-Host ("ignored ({0:N2}): {1}" -f $r.Confidence, $texto); continue }
+    Write-Host ("heard ({0:N2}): {1}" -f $r.Confidence, $texto)
+    try { Invoke-RestMethod "$Server/api/cmd" -Method Post -Body (@{ text = $texto } | ConvertTo-Json) -TimeoutSec 30 | Out-Null } catch { Write-Host "server error: $($_.Exception.Message)" }
+  }
+}

@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zibo Copilot</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=B612+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  /* Tokens: Boeing flight-deck convention. white = actual, magenta = MCP target, green = active mode, cyan = pilot entry, amber = caution */
+  :root { --bg:#161c23; --panel:#1f272f; --raised:#283139; --line:#33404c; --text:#e9edf1; --dim:#8b97a3;
+          --cyan:#4fd6f0; --mag:#ff5fd2; --green:#45e07a; --amber:#ffb21e; --red:#ff5c5c;
+          --ui:"B612","Segoe UI",system-ui,sans-serif; --num:"B612 Mono",Consolas,monospace; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:15px/1.4 var(--ui); -webkit-tap-highlight-color:transparent; }
+  .app { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto 1fr; height:100%; height:100dvh; overflow:hidden; } .app > * { min-width:0; }
+  /* Glareshield: FMA + flight data */
+  .strip { display:flex; align-items:stretch; background:#0d1116; border-bottom:1px solid var(--line); }
+  .fma { display:grid; grid-template-columns:repeat(4,minmax(78px,auto)); border-right:1px solid var(--line); flex:none; }
+  .fma div { padding:5px 10px; border-left:1px solid #2a3540; display:flex; flex-direction:column; justify-content:center; min-width:78px; }
+  .fma div:first-child { border-left:0; }
+  .fma small { font-size:10px; color:var(--dim); }
+  .fma b { font:700 15px/1.2 var(--num); color:var(--green); letter-spacing:.02em; }
+  .fma b.off { color:#3c4954; } .fma b.cmd { color:var(--green); padding:0 4px; border:1.5px solid var(--green); border-radius:2px; align-self:flex-start; }
+  .data { display:flex; flex:1; overflow-x:auto; scrollbar-width:none; }
+  .data::-webkit-scrollbar { display:none; }
+  .cell { padding:5px 12px; border-left:1px solid #222c36; flex:1 0 auto; min-width:84px; }
+  .cell:first-child { border-left:0; }
+  .cell span { display:block; font-size:10.5px; color:var(--dim); white-space:nowrap; }
+  .cell b { display:block; font:700 18px/1.15 var(--num); color:var(--text); white-space:nowrap; }
+  .cell.tgt b { color:var(--mag); } .cell.warn b { color:var(--amber); }
+  .tabs { display:flex; background:var(--panel); border-bottom:1px solid var(--line); }
+  .tabs button { flex:1; padding:11px 8px; background:none; border:0; border-bottom:2px solid transparent; color:var(--dim); font:700 13.5px var(--ui); cursor:pointer; }
+  .tabs button.on { color:var(--text); border-bottom-color:var(--cyan); }
+  .tabs .only-mobile { display:none; }
+  .main { display:grid; grid-template-columns:minmax(0,1fr) 360px; min-height:0; } .main > * { min-width:0; }
+  .view { min-height:0; display:none; } .view.on { display:block; }
+  #map { height:100%; background:#1a2027; }
+  .pane { height:100%; overflow:auto; padding:16px; }
+  .side { background:var(--panel); border-left:1px solid var(--line); overflow:auto; padding:14px; display:flex; flex-direction:column; gap:14px; }
+  h2 { font:700 12.5px var(--ui); color:var(--dim); margin:0 0 7px; }
+  .ptt { width:100%; padding:15px; font:700 17px var(--ui); border:1.5px solid var(--cyan); color:var(--cyan); background:rgba(79,214,240,.06); border-radius:10px; cursor:pointer; touch-action:none; }
+  .ptt.on { background:var(--cyan); color:#00141a; }
+  .ptt:disabled { border-color:var(--line); color:var(--dim); background:none; font-size:13px; font-weight:400; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; }
+  button.q { flex:1 1 auto; min-height:38px; padding:8px 11px; background:var(--raised); color:var(--text); border:1px solid var(--line); border-radius:7px; cursor:pointer; font:400 14px var(--ui); }
+  button.q:active { background:#34404b; }
+  input { background:#10151b; color:var(--cyan); border:1px solid var(--line); border-radius:7px; padding:10px; font:15px var(--ui); width:100%; }
+  input::placeholder { color:#5d6a76; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .log { font:12.5px/1.45 var(--num); color:var(--dim); }
+  .log .say { color:var(--cyan); } .log .heard { color:var(--text); }
+  .status { font-size:12.5px; color:var(--red); } .status.ok { color:var(--green); }
+  .mono { font:13px/1.5 var(--num); white-space:pre-wrap; }  /* Vertical profile under the map: magenta = planned (SimBrief), white = flown */
+  .prof { position:absolute; left:12px; right:12px; bottom:12px; z-index:500; height:150px; background:rgba(13,17,22,.92); border:1px solid var(--line); border-radius:10px; padding:6px 8px 4px; display:none; flex-direction:column; }
+  .prof.on { display:flex; } .prof svg { flex:1; width:100%; display:block; }
+  .prof-bar { display:flex; gap:8px; justify-content:flex-end; }
+  .profbtn { padding:4px 10px; background:var(--raised); color:var(--dim); border:1px solid var(--line); border-radius:6px; font:12px var(--ui); cursor:pointer; text-decoration:none; }
+  .profshow { position:absolute; left:12px; bottom:12px; z-index:500; display:none; }
+  .prof:not(.on) ~ .profshow { display:block; }
+  .prof.on ~ .legend { display:none; }
+  .prof text { font:10px var(--num); fill:var(--dim); }
+  .leaflet-top.leaflet-right { top:46px; } .leaflet-control-zoom { margin-right:12px !important; }
+  /* MCP — 737NG mode control panel */
+  .mcp { max-width:1100px; margin:0 auto; background:linear-gradient(#5d6168,#43474d); border:1px solid #1d1f22; border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:12px; box-shadow:inset 0 1px 0 #7a7f86, 0 10px 30px rgba(0,0,0,.45); }
+  .mcp-row { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; align-items:stretch; }
+  .mwin { background:#2a2d31; border:1px solid #1a1c1f; border-radius:6px; padding:6px 8px; display:flex; flex-direction:column; align-items:center; gap:5px; min-width:150px; }
+  .mwin label { font:700 10px "B612 Mono",monospace; color:#eee; letter-spacing:.05em; }
+  .mwin .val { width:110px; background:#050505; color:#ff9d2e; text-shadow:0 0 6px rgba(255,140,30,.6); font:700 22px/1.25 "B612 Mono",monospace; text-align:right; padding:2px 8px; border:2px solid #111; border-radius:3px; cursor:text; }
+  .mwin input.val { outline:none; } .mwin .val.blank { color:#3a2a18; text-shadow:none; }
+  .mwin .knob { display:flex; gap:4px; }
+  .mbtn { position:relative; min-width:66px; padding:16px 6px 7px; background:linear-gradient(#e9e9e4,#c9c9c2); color:#111; border:1px solid #2a2a2a; border-radius:4px; font:700 11px/1.1 "B612 Mono",monospace; cursor:pointer; box-shadow:inset 0 -2px 0 #9a9a94; }
+  .mbtn::before { content:""; position:absolute; left:14%; right:14%; top:5px; height:5px; border-radius:2px; background:#2f3a2f; }
+  .mbtn.lit::before { background:#78ff58; box-shadow:0 0 8px #78ff58; }
+  .mbtn.nolight::before { display:none; } .mbtn.nolight { padding-top:10px; }
+  .mbtn:active, .kn:active, .msw:active { transform:translateY(1px); }
+  .kn { min-width:30px; height:28px; background:linear-gradient(#3e4248,#26282c); color:#ddd; border:1px solid #111; border-radius:14px; font:700 13px "B612 Mono",monospace; cursor:pointer; }
+  .msw { min-width:76px; padding:6px; background:#2a2d31; color:#ddd; border:1px solid #111; border-radius:5px; font:700 11px/1.2 "B612 Mono",monospace; cursor:pointer; }
+  .msw b { display:block; font-size:13px; margin-top:3px; color:#9aa0a8; } .msw.on b { color:#78ff58; }
+  .msw.warn b { color:#ffb000; }
+  /* CDU — Boeing 737NG style */
+  .cdu { width:min(520px,100%); margin:0 auto; background:linear-gradient(#3b3f45,#2b2e33); border-radius:18px; padding:16px 14px 18px; border:1px solid #14161a; box-shadow:inset 0 1px 0 #5a5f66, 0 10px 30px rgba(0,0,0,.5); }
+  .cdu-top { display:grid; grid-template-columns:40px 1fr 40px; align-items:stretch; gap:6px; }
+  .lsk { display:flex; flex-direction:column; padding-top:34px; gap:9px; }
+  .lsk button { height:30px; background:linear-gradient(#55595f,#3c4045); border:1px solid #1b1d20; border-radius:3px; cursor:pointer; box-shadow:inset 0 1px 0 #6d7279; }
+  .lsk button:active, .ck2:active { transform:translateY(1px); box-shadow:none; }
+  .scr { background:#04070a; border:6px solid #15171a; border-radius:6px; padding:8px 8px 6px; font-family:"B612 Mono",Consolas,monospace; font-size:clamp(11px,2.8vw,16px); line-height:1.45; color:#f2f2f2; white-space:pre; overflow:hidden; box-shadow:inset 0 0 18px rgba(0,0,0,.9); }
+  .scr .row { display:block; height:1.45em; } .scr .lbl { font-size:.78em; height:1.45em; display:block; }
+  .c-w { color:#f2f2f2; } .c-s { font-size:.8em; color:#f2f2f2; } .c-g { color:#4ff05a; } .c-m { color:#ff63f0; } .c-c { color:#5fe3ff; }
+  .c-i { background:#f2f2f2; color:#04070a; }
+  .annun { display:flex; justify-content:space-between; margin:10px 6px 4px; font:700 10px "B612 Mono",monospace; letter-spacing:.06em; }
+  .annun span { color:#3a3d42; padding:2px 5px; border-radius:2px; } .annun span.lit { color:#ffb000; text-shadow:0 0 6px #ffb000; }
+  .fkeys { display:grid; grid-template-columns:repeat(6,1fr); gap:6px; margin-top:8px; }
+  .lower { display:grid; grid-template-columns:3fr 5fr; gap:14px; margin-top:10px; }
+  .num { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; align-content:start; }
+  .alpha { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; }
+  .ck2 { min-height:34px; padding:4px 2px; background:linear-gradient(#4a4e54,#33363b); color:#ecece4; border:1px solid #16181b; border-radius:5px; font:700 11px/1.05 "B612 Mono",monospace; cursor:pointer; box-shadow:inset 0 1px 0 #666b72; }
+  .ck2.round { border-radius:50%; aspect-ratio:1; min-height:0; font-size:13px; }
+  .ck2.exec { position:relative; } .ck2.exec::before { content:""; position:absolute; left:18%; right:18%; top:3px; height:3px; border-radius:2px; background:#3a3d42; }
+  .ck2.exec.lit::before { background:#7dff5a; box-shadow:0 0 6px #7dff5a; }
+  .ck2.blank { visibility:hidden; }
+  .kbhelp { max-width:520px; margin:10px auto 0; font-size:12px; color:var(--dim); text-align:center; }  .ck { margin-bottom:8px; } .ck .item { display:flex; justify-content:space-between; gap:10px; padding:6px 8px; border-bottom:1px solid var(--line); font-size:14px; }
+  .ck .ok { color:var(--green); } .ck .bad { color:var(--amber); }
+  .card { position:absolute; top:12px; left:12px; z-index:500; width:280px; background:rgba(22,27,34,.94); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .card .cs { display:flex; align-items:baseline; gap:8px; } .card .cs b { font:700 18px "Segoe UI"; color:var(--amber); } .card .cs span { color:var(--dim); font-size:12px; }
+  .card .leg { display:flex; align-items:center; gap:8px; margin:8px 0; } .card .leg b { font:600 15px Consolas,monospace; }
+  .card .bar { flex:1; height:4px; background:#2a3240; border-radius:2px; position:relative; } .card .bar i { position:absolute; left:0; top:0; bottom:0; background:var(--amber); border-radius:2px; width:0; }
+  .card .kv { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; } .card .kv span { display:block; font-size:11px; color:var(--dim); } .card .kv b { font:600 15px Consolas,monospace; }
+  .follow { position:absolute; right:12px; top:12px; z-index:500; padding:7px 12px; background:rgba(22,27,34,.94); color:var(--dim); border:1px solid var(--line); border-radius:8px; cursor:pointer; }
+  .follow.on { color:var(--amber); border-color:var(--amber); }
+  .legend { position:absolute; left:12px; bottom:18px; z-index:500; width:280px; display:flex; flex-wrap:wrap; gap:2px 6px; font-size:11px; color:var(--dim); background:rgba(22,27,34,.9); padding:6px 8px; border-radius:8px; }
+  .legend i { display:block; width:100%; height:6px; border-radius:3px; order:2; } .legend span:first-child { width:100%; }
+  .cklive { margin-top:10px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .cklive .hd { padding:9px 12px; background:#1d2430; font-weight:600; display:flex; justify-content:space-between; }
+  .cklive .it { display:grid; grid-template-columns:26px 1fr auto; gap:8px; align-items:center; padding:9px 12px; border-top:1px solid var(--line); font-size:15px; cursor:default; }
+  .cklive .it .dot { width:18px; height:18px; border-radius:50%; border:2px solid var(--dim); display:grid; place-items:center; font-size:12px; }
+  .cklive .it.ok .dot { background:var(--green); border-color:var(--green); color:#001; } .cklive .it.bad .dot { border-color:var(--amber); }
+  .cklive .it.ok .v { color:var(--green); } .cklive .it.bad .v { color:var(--amber); } .cklive .it.man { cursor:pointer; }
+  .cklive .done { padding:10px 12px; background:#163322; color:var(--green); font-weight:600; border-top:1px solid var(--line); }
+  /* Phone and narrow tablet: bottom tab bar, copilot panel as its own tab, thumb-sized controls */
+  @media (max-width: 760px) {
+    html,body { font-size:15px; }
+    .app { grid-template-rows:auto 1fr auto; }
+    .strip { flex-direction:column; }
+    .fma { grid-template-columns:repeat(4,1fr); border-right:0; border-bottom:1px solid #222c36; }
+    .fma div { min-width:0; padding:4px 7px; } .fma b { font-size:13px; }
+    .cell { min-width:76px; padding:4px 10px; } .cell b { font-size:16px; }
+    .tabs { order:3; border-bottom:0; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+    .tabs button { padding:12px 2px 13px; font-size:12px; border-bottom:0; border-top:2px solid transparent; }
+    .tabs button.on { border-top-color:var(--cyan); }
+    .tabs .only-mobile { display:block; }
+    .main { grid-template-columns:minmax(0,1fr); min-height:0; }
+    .side { display:none; border-left:0; }
+    body.side-on .side { display:flex; } body.side-on .main > div:first-child { display:none; }
+    .pane { padding:10px; }
+    .card { left:8px; right:8px; top:8px; width:auto; padding:8px 10px; }
+    .card .kv { grid-template-columns:repeat(3,1fr); }
+    .follow { top:auto; bottom:14px; right:auto; left:10px; padding:10px 14px; }
+    .legend { display:none; }
+    .prof { left:8px; right:8px; bottom:8px; height:130px; } .profshow { left:auto; right:10px; bottom:70px; }
+    .prof.on ~ .follow { bottom:148px; } .leaflet-control-zoom { display:none; }
+    .cdu { padding:10px 8px 12px; border-radius:12px; }
+    .cdu-top { grid-template-columns:30px 1fr 30px; gap:4px; }
+    .lsk { padding-top:calc(1.45em + 6px); gap:calc(1.45em * 2 - 30px); font-size:clamp(11px,3.4vw,16px); }
+    .scr { border-width:3px; padding:5px 4px; font-size:clamp(11px,3.4vw,16px); }
+    .ck2 { min-height:44px; font-size:11px; } .ck2.round { min-height:44px; aspect-ratio:auto; border-radius:22px; }
+    .lower { grid-template-columns:1fr; } .num { grid-template-columns:repeat(6,1fr); }
+    .kbhelp { display:none; }
+    .mcp { padding:10px; gap:10px; } .mcp-row { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+    .mwin { grid-column:1 / -1; flex-direction:row; justify-content:space-between; min-width:0; }
+    .mwin label { width:64px; } .mwin .val { width:auto; flex:1; font-size:20px; }
+    .kn { min-width:38px; height:40px; border-radius:20px; }
+    .mbtn, .msw { min-height:52px; min-width:0; }
+    button.q { min-height:44px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+  :focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="strip">
+    <div class="fma" aria-label="Flight mode annunciator">
+      <div><small>Thrust</small><b id="fmaAt" class="off">----</b></div>
+      <div><small>Roll</small><b id="fmaRoll" class="off">----</b></div>
+      <div><small>Pitch</small><b id="fmaPitch" class="off">----</b></div>
+      <div><small>Autopilot</small><b id="fmaAp" class="off">----</b></div>
+    </div>
+    <div class="data">
+      <div class="cell"><span>Airspeed</span><b id="ias">---</b></div>
+      <div class="cell"><span>Altitude</span><b id="alt">-----</b></div>
+      <div class="cell"><span>Vertical speed</span><b id="vs">----</b></div>
+      <div class="cell"><span>Heading</span><b id="hdg">---</b></div>
+      <div class="cell"><span>Ground speed</span><b id="gs">---</b></div>
+      <div class="cell tgt"><span>MCP speed, heading, alt</span><b id="mcp">--</b></div>
+      <div class="cell"><span>Flaps, gear</span><b id="cfg">--</b></div>
+      <div class="cell"><span>N1</span><b id="n1">--</b></div>
+      <div class="cell"><span>V1, VR, V2</span><b id="vsp">--</b></div>
+      <div class="cell"><span>Autobrake, transponder</span><b id="abx">--</b></div>
+      <div class="cell"><span>Fuel kg</span><b id="fuel">--</b></div>
+      <div class="cell"><span>Frame rate</span><b id="fps">--</b></div>
+    </div>
+  </div>
+  <div class="tabs" role="tablist">
+    <button class="on" data-v="vmap">Map</button><button data-v="vcdu">CDU</button><button data-v="vmcp">MCP</button><button data-v="vck">Checklists</button><button data-v="vplan">Plan</button><button data-v="vside" class="only-mobile">Copilot</button>
+  </div>
+  <div class="main">
+    <div style="min-height:0;position:relative">
+      <div id="vmap" class="view on" style="height:100%;position:relative"><div id="map"></div>
+        <div class="card" id="card">
+          <div class="cs"><b id="callsign">B738</b><span id="ctype">Boeing 737-800 (Zibo)</span></div>
+          <div class="leg"><b id="corig">----</b><span class="bar"><i id="cprog"></i></span><b id="cdest">----</b></div>
+          <div class="kv"><div><span>Altitude</span><b id="calt">--</b></div><div><span>Ground speed</span><b id="cgs">--</b></div>
+            <div><span>Vertical speed</span><b id="cvs">--</b></div><div><span>Track</span><b id="chdg">--</b></div>
+            <div><span>Squawk</span><b id="csq">--</b></div><div><span>To destination</span><b id="cdist">--</b></div></div>
+        </div>
+        <button class="follow on" id="follow">Follow</button>
+        <div class="prof on" id="prof"><svg id="profSvg" preserveAspectRatio="none" aria-label="Vertical profile"></svg>
+          <div class="prof-bar"><button id="profBtn" class="profbtn">Hide profile</button><a class="profbtn" href="/api/track.gpx" download>Save flight (GPX)</a></div></div>
+        <button class="profbtn profshow" id="profShow">Profile</button>        <div class="legend"><span>Altitude</span><i style="background:linear-gradient(90deg,#e7e035,#7ad151,#2fbbb0,#3b7bd4,#8a4fd6,#d64fb0)"></i><span>0</span><span style="margin-left:auto">40,000 ft</span></div>
+      </div>
+      <div id="vcdu" class="view" style="height:100%"><div class="pane">
+        <div class="cdu" id="cduBox" tabindex="0" aria-label="FMC CDU, type with the PC keyboard">
+          <div class="cdu-top">
+            <div class="lsk" id="lskL"></div><div class="scr" id="scr"></div><div class="lsk" id="lskR"></div>
+          </div>
+          <div class="annun"><span id="anCall">CALL</span><span id="anFail">FAIL</span><span id="anMsg">MSG</span><span id="anOfst">OFST</span></div>
+          <div class="fkeys" id="fkeys"></div>
+          <div class="lower"><div class="num" id="numk"></div><div class="alpha" id="alphak"></div></div>
+        </div>
+        <div class="kbhelp">PC keyboard: letters, digits, . / - → scratchpad · Space SP · Backspace CLR · Delete DEL · Enter EXEC · F1–F6 left LSK · Shift+F1–F6 right LSK · PgUp/PgDn PREV/NEXT</div>      </div></div>
+      <div id="vmcp" class="view" style="height:100%"><div class="pane">
+        <div class="mcp" id="mcp">
+          <div class="mcp-row" id="mcpTop"></div>
+          <div class="mcp-row" id="mcpMid"></div>
+          <div class="mcp-row" id="mcpBot"></div>
+        </div>
+        <div class="kbhelp">Tap a window to type a value (Enter sets it). ‹ › = one step, « » = ten steps. Lights mirror the Zibo MCP.</div>
+      </div></div>
+      <div id="vck" class="view" style="height:100%"><div class="pane">
+        <h2>Checklist</h2><div class="row" id="cklist"></div>
+        <div id="cklive" class="cklive"></div>
+        <div class="row" style="margin-top:8px"><button class="q" id="ckread">Read aloud</button><button class="q" id="ckreset">Reset ticks</button></div>
+        <h2 style="margin-top:18px">Flows (the copilot does them)</h2><div class="row" id="flowlist"></div>
+        <div id="ckres" style="margin-top:10px"></div>
+      </div></div>
+      <div id="vplan" class="view" style="height:100%"><div class="pane">
+        <h2>SimBrief flight plan</h2>
+        <div class="grid2"><input id="orig" placeholder="Origin (KMCO)" maxlength="4"><input id="dest" placeholder="Destination (KMIA)" maxlength="4"></div>
+        <div class="row" style="margin-top:6px"><button class="q" id="gen">1. Create in SimBrief</button><button class="q" id="load">2. Load latest plan</button><button class="q" id="wx">Weather</button></div>
+        <div id="ofp" class="mono" style="margin-top:10px"></div>
+        <div id="metar" class="mono" style="margin-top:10px;color:var(--cyan)"></div>
+      </div></div>
+    </div>
+    <div class="side">
+      <div id="conn" class="status">Waiting for X-Plane…</div>
+      <div>
+        <button id="ptt" class="ptt" aria-pressed="false">Hold to talk (or Space)</button>
+        <div style="margin-top:6px"><input id="typed" placeholder="Type: flaps 5, autobrake RTO, QNH 1013, before takeoff checklist…"></div>
+      </div>
+      <div>
+        <h2>Quick actions</h2>
+        <div class="row" id="quick"></div>
+      </div>
+      <div><h2>Copilot log</h2><div id="log" class="log"></div></div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const post = (url, data) => fetch(url, { method: 'POST', body: JSON.stringify(data || {}) }).then(r => r.json());
+const send = (text) => post('/api/cmd', { text });
+
+// tabs
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === b.dataset.v));
+  document.body.classList.toggle('side-on', b.dataset.v === 'vside');
+  if (b.dataset.v === 'vmap') setTimeout(() => map.invalidateSize(), 50);
+  history.replaceState(null, '', '#' + b.dataset.v.slice(1));
+});
+{ const start = document.querySelector(`.tabs button[data-v="v${location.hash.slice(1)}"]`); if (start) start.click(); }
+
+// quick actions
+['gear up','gear off','gear down','flaps up','flaps 1','flaps 5','flaps 15','flaps 30','speedbrake arm','speedbrake down','autobrake RTO','autobrake 2','transponder TA/RA','transponder stby',
+ 'LNAV','VNAV','level change','command A','altimeter standard','landing lights on','landing lights off','taxi light on','taxi light off','strobes on','position lights steady','beacon on','beacon off','logo light on','wing lights on','runway turnoff lights on','runway turnoff lights off','seatbelts on','parking brake set','parking brake release','start APU']
+ .forEach(t => { const b = document.createElement('button'); b.className = 'q'; b.textContent = t; b.onclick = () => send(t); $('quick').appendChild(b); });
+$('typed').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.value.trim()) { send(e.target.value); e.target.value = ''; } });
+
+// map
+const map = L.map('map', { zoomControl: false }).setView([28.43, -81.31], 9);
+L.control.zoom({ position: 'topright' }).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16, attribution: 'Tiles &copy; Esri' }).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 }).addTo(map);
+// Flightradar-style altitude colours
+const ALT_STOPS = [[0,'#e7e035'],[5000,'#7ad151'],[12000,'#2fbbb0'],[20000,'#3b7bd4'],[30000,'#8a4fd6'],[40000,'#d64fb0']];
+function altColor(a) { for (let i = ALT_STOPS.length - 1; i >= 0; i--) if (a >= ALT_STOPS[i][0]) return ALT_STOPS[i][1]; return ALT_STOPS[0][1]; }
+const trackLayer = L.layerGroup().addTo(map); let trackPts = [];
+function addTrack(points) {
+  for (const p of points) {
+    const prev = trackPts[trackPts.length - 1];
+    if (prev) L.polyline([[prev[0], prev[1]], [p[0], p[1]]], { color: altColor((prev[2] + p[2]) / 2), weight: 3, opacity: .95 }).addTo(trackLayer);
+    trackPts.push(p);
+  }
+}
+async function pullTrack() { try { const pts = await fetch('/api/track?from=' + trackPts.length).then(r => r.json()); if (pts.length) addTrack(pts); } catch {} }
+pullTrack(); setInterval(pullTrack, 2000);
+let orig = null, dest = null, routeTotal = 0;
+const nm = (a, b) => { const R = 3440.1, t = Math.PI / 180, dLat = (b[0]-a[0])*t, dLon = (b[1]-a[1])*t; const h = Math.sin(dLat/2)**2 + Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.sin(dLon/2)**2; return 2*R*Math.asin(Math.sqrt(h)); };
+const planeIcon = (deg) => L.divIcon({ className: '', iconSize: [44, 44], iconAnchor: [22, 22],
+  html: `<svg width="44" height="44" viewBox="0 0 34 34" style="transform:rotate(${deg}deg)"><path d="M17 2 L20 13 L31 18 L31 21 L20 18 L19 27 L23 30 L23 32 L17 30 L11 32 L11 30 L15 27 L14 18 L3 21 L3 18 L14 13 Z" fill="#f0b429" stroke="#000"/></svg>` });
+const plane = L.marker([0, 0], { icon: planeIcon(0) }).addTo(map);
+let routeLine = null, routeMarks = null, follow = true;
+const setFollow = (v) => { follow = v; $('follow').classList.toggle('on', v); };
+map.on('dragstart', () => setFollow(false)); $('follow').onclick = () => setFollow(!follow);
+
+// FMA: derived from the Zibo MCP mode lights (the same lights the crew sees)
+function renderFma(s) {
+  const on = (k) => (s[k] || 0) > 0.5;
+  const put = (id, txt, cls) => { const el = $(id); el.textContent = txt; el.className = cls || (txt === '----' ? 'off' : ''); };
+  put('fmaAt', on('apN1') ? 'N1' : on('apSpeed') ? 'MCP SPD' : on('apVnav') ? 'FMC SPD' : on('apAtArm') ? 'ARM' : '----');
+  put('fmaRoll', on('apLnav') ? 'LNAV' : on('apVorLoc') || on('apApp') ? 'VOR/LOC' : on('apHdgSel') ? 'HDG SEL' : '----');
+  put('fmaPitch', on('apVnav') ? 'VNAV' : on('apLvlChg') ? 'MCP SPD' : on('apAltHld') ? 'ALT HOLD' : on('apVs') ? 'V/S' : on('apApp') ? 'G/S' : '----');
+  const cmd = on('apCmdA') || on('apCmdB'), cws = on('apCwsA') || on('apCwsB');
+  put('fmaAp', cmd ? 'CMD' : cws ? 'CWS' : on('apFd') ? 'FD' : '----', cmd ? 'cmd' : '');
+}
+// MCP panel (Zibo): buttons send allowlisted Zibo commands; windows accept typed values
+const mcp = (b) => post('/api/mcp', b);
+const MCP_LIGHTS = {};
+function mbtn(host, label, action, light) { const b = document.createElement('button'); b.className = 'mbtn' + (light ? '' : ' nolight'); b.innerHTML = label; b.onclick = () => mcp({ action }); $(host).appendChild(b); if (light) MCP_LIGHTS[light] = b; return b; }
+function msw(host, label, action, key, fmt) { const b = document.createElement('button'); b.className = 'msw'; b.innerHTML = `${label}<b>—</b>`; b.onclick = () => mcp({ action }); $(host).appendChild(b); MCP_SW.push([b, key, fmt]); }
+const MCP_SW = [], MCP_WIN = [];
+function mwin(host, label, key, set, up, dn, fmt) {
+  const w = document.createElement('div'); w.className = 'mwin';
+  w.innerHTML = `<label>${label}</label><div class="val" tabindex="0">—</div><div class="knob"><button class="kn" data-a="${dn}" data-n="10">«</button><button class="kn" data-a="${dn}" data-n="1">‹</button><button class="kn" data-a="${up}" data-n="1">›</button><button class="kn" data-a="${up}" data-n="10">»</button></div>`;
+  w.querySelectorAll('.kn').forEach(k => k.onclick = () => mcp({ action: k.dataset.a, times: Number(k.dataset.n) }));
+  const v = w.querySelector('.val');
+  if (set) v.onclick = () => {
+    if (v.querySelector('input')) return;
+    const i = document.createElement('input'); i.className = 'val'; i.inputMode = 'numeric'; i.style.width = '100%'; i.style.border = 'none'; i.style.padding = '0';
+    v.textContent = ''; v.appendChild(i); i.focus(); v.dataset.editing = '1';
+    const done = (ok) => { if (ok && i.value.trim() !== '') mcp({ set, value: Number(i.value.replace(',', '.')) }); delete v.dataset.editing; v.textContent = '…'; };
+    i.onkeydown = (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); e.stopPropagation(); };
+    i.onblur = () => done(false);
+  };
+  $(host).appendChild(w); MCP_WIN.push([v, key, fmt]);
+}
+const pad = (n, l) => String(Math.round(n)).padStart(l, '0');
+msw('mcpTop', 'F/D', 'flight_director_toggle', 'apFd', v => v > 0.5 ? 'ON' : 'OFF');
+msw('mcpTop', 'A/T ARM', 'autothrottle_arm_toggle', 'apAtArm', v => v > 0.5 ? 'ARM' : 'OFF');
+mbtn('mcpTop', 'N1', 'n1_press', 'apN1'); mbtn('mcpTop', 'SPEED', 'speed_press', 'apSpeed');
+mwin('mcpTop', 'COURSE', 'apCrs', null, 'course_pilot_up', 'course_pilot_dn', v => pad(v, 3));
+mwin('mcpTop', 'IAS/MACH', 'mcpSpd', 'spd', 'spd_up', 'spd_dn', v => v < 1 ? v.toFixed(2).replace(/^0/, '') : String(Math.round(v)));
+mbtn('mcpTop', 'C/O', 'change_over_press'); mbtn('mcpTop', 'SPD<br>INTV', 'spd_interv');
+mbtn('mcpMid', 'VNAV', 'vnav_press', 'apVnav'); mbtn('mcpMid', 'LVL<br>CHG', 'lvl_chg_press', 'apLvlChg');
+mwin('mcpMid', 'HEADING', 'mcpHdg', 'hdg', 'heading_up', 'heading_dn', v => pad(v, 3));
+mbtn('mcpMid', 'HDG<br>SEL', 'hdg_sel_press', 'apHdgSel'); mbtn('mcpMid', 'LNAV', 'lnav_press', 'apLnav');
+mbtn('mcpMid', 'VOR<br>LOC', 'vorloc_press', 'apVorLoc'); mbtn('mcpMid', 'APP', 'app_press', 'apApp');
+mwin('mcpBot', 'ALTITUDE', 'mcpAlt', 'alt', 'altitude_up', 'altitude_dn', v => String(Math.round(v)));
+mbtn('mcpBot', 'ALT<br>HLD', 'alt_hld_press', 'apAltHld'); mbtn('mcpBot', 'ALT<br>INTV', 'alt_interv');
+mwin('mcpBot', 'VERT SPEED', 'mcpVs', 'vs', 'vs_up', 'vs_dn', v => (v > 0 ? '+' : '') + Math.round(v));
+mbtn('mcpBot', 'V/S', 'vs_press', 'apVs');
+mbtn('mcpBot', 'CMD A', 'cmd_a_press', 'apCmdA'); mbtn('mcpBot', 'CMD B', 'cmd_b_press', 'apCmdB');
+mbtn('mcpBot', 'CWS A', 'cws_a_press', 'apCwsA'); mbtn('mcpBot', 'CWS B', 'cws_b_press', 'apCwsB');
+msw('mcpBot', 'A/P DISENGAGE', 'disconnect_toggle', 'apDisc', v => v > 0.5 ? 'DISENG' : 'NORM');
+function renderMcp(s) {
+  for (const [k, b] of Object.entries(MCP_LIGHTS)) b.classList.toggle('lit', (s[k] || 0) > 0.5);
+  for (const [v, key, fmt] of MCP_WIN) { if (v.dataset.editing) continue; const x = s[key]; const blank = key === 'mcpVs' && !((s.mcpVsShow || 0) > 0.5) && !((s.apVs || 0) > 0.5); v.classList.toggle('blank', blank); v.textContent = x == null ? '—' : (blank ? '' : fmt(x)); }
+  for (const [b, key, fmt] of MCP_SW) { const x = s[key] || 0; b.querySelector('b').textContent = fmt(x); b.classList.toggle('on', x > 0.5 && key !== 'apDisc'); b.classList.toggle('warn', key === 'apDisc' && x > 0.5); }
+}
+// CDU (Zibo 737NG layout, colour layers, PC keyboard)
+const cduKey = (key) => post('/api/cdu', { key });
+for (let i = 1; i <= 6; i++) for (const side of ['L', 'R']) { const b = document.createElement('button'); b.setAttribute('aria-label', `LSK ${i}${side}`); b.title = side === 'L' ? `F${i}` : `Shift+F${i}`; b.onclick = () => cduKey(`${i}${side}`); $(side === 'L' ? 'lskL' : 'lskR').appendChild(b); }
+const mk = (host, label, key, cls = '') => { const b = document.createElement('button'); b.className = 'ck2 ' + cls; b.innerHTML = label; if (key) b.onclick = () => cduKey(key); else b.classList.add('blank'); $(host).appendChild(b); return b; };
+[['INIT<br>REF','init_ref'],['RTE','rte'],['CLB','clb'],['CRZ','crz'],['DES','des'],['','']].forEach(([l,k]) => mk('fkeys', l, k));
+[['MENU','menu'],['LEGS','legs'],['DEP<br>ARR','dep_app'],['HOLD','hold'],['PROG','prog'],['EXEC','exec','exec']].forEach(([l,k,c]) => mk('fkeys', l, k, c));
+[['N1<br>LIMIT','n1_lim'],['FIX','fix'],['','']].forEach(([l,k]) => mk('fkeys', l, k));
+[['PREV<br>PAGE','prev_page'],['NEXT<br>PAGE','next_page'],['','']].forEach(([l,k]) => mk('fkeys', l, k));
+'123456789'.split('').forEach(c => mk('numk', c, c, 'round')); mk('numk', '.', 'period', 'round'); mk('numk', '0', '0', 'round'); mk('numk', '+/−', 'minus', 'round');
+'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(c => mk('alphak', c, c)); mk('alphak', 'SP', 'SP'); mk('alphak', 'DEL', 'del'); mk('alphak', '/', 'slash'); mk('alphak', 'CLR', 'clr');
+const execBtn = document.querySelector('.ck2.exec');
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+// Merge Zibo layers char by char: inverse > magenta > green > large white > small white
+function layer(c, specs) {
+  let out = '';
+  for (let k = 0; k < 24; k++) {
+    let ch = ' ', cls = '';
+    for (const [name, css] of specs) { const s = c[name]; if (s && s[k] && s[k] !== ' ') { ch = s[k]; cls = css; break; } }
+    out += ch === ' ' ? ' ' : `<span class="${cls}">${ch === '`' ? '&deg;' : esc(ch)}</span>`;
+  }
+  return out;
+}
+function renderCdu(c) {
+  if (!c) return;
+  let h = `<span class="row">${layer(c, [['Line00_I','c-i'],['Line00_M','c-m'],['Line00_G','c-g'],['Line00_C','c-c'],['Line00_L','c-w'],['Line00_S','c-s']])}</span>`;
+  for (let i = 1; i <= 6; i++) {
+    const p = 'Line0' + i;
+    h += `<span class="lbl">${layer(c, [[p + '_LX','c-w'],[p + '_X','c-s']])}</span>`;
+    h += `<span class="row">${layer(c, [[p + '_I','c-i'],[p + (i === 4 ? '_SI' : '_none'),'c-i c-s'],[p + '_M','c-m'],[p + '_G','c-g'],[p + '_L','c-w'],[p + '_S','c-s']])}</span>`;
+  }
+  h += `<span class="row">${layer(c, [['Line_entry_I','c-i'],['Line_entry','c-w']])}</span>`;
+  $('scr').innerHTML = h;
+}
+function renderAnnun(s) {
+  if (execBtn) execBtn.classList.toggle('lit', (s.fmcExec || 0) > 0.5);
+  $('anMsg').classList.toggle('lit', (s.fmcMsg || 0) > 0.5);
+  $('anFail').classList.toggle('lit', (s.fmcFail || 0) > 0.5);
+}
+// PC keyboard: active while the CDU tab is open and focus is not in a text field
+const KB = { ' ': 'SP', '.': 'period', '/': 'slash', '-': 'minus', '+': 'minus', Backspace: 'clr', Delete: 'del', Enter: 'exec', PageUp: 'prev_page', PageDown: 'next_page' };
+document.addEventListener('keydown', (e) => {
+  if (!$('vcdu').classList.contains('on')) return;
+  if (['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  let key = null;
+  const fn = /^F([1-6])$/.exec(e.key);
+  if (fn) key = fn[1] + (e.shiftKey ? 'R' : 'L');
+  else if (/^[a-zA-Z0-9]$/.test(e.key)) key = e.key.toUpperCase();
+  else if (KB[e.key]) key = KB[e.key];
+  if (!key) return;
+  e.preventDefault(); cduKey(key);
+  const vis = [...document.querySelectorAll('#vcdu button')].find(b => b.textContent.replace(/\s/g,'') === key || (b.getAttribute('aria-label') === `LSK ${key}`));
+  if (vis) { vis.style.filter = 'brightness(1.6)'; setTimeout(() => vis.style.filter = '', 120); }
+});
+
+// live stream
+const fmt = (v, d = 0) => (v === undefined || v === null || isNaN(v)) ? '--' : Number(v).toFixed(d).replace(/^-(0(\.0+)?)$/, '$1');
+const es = new EventSource('/api/stream');
+es.onmessage = (e) => {
+  const s = JSON.parse(e.data);
+  $('conn').textContent = s.connected ? (s.paused ? 'Connected (sim paused)' : 'Connected to X-Plane') : 'Waiting for X-Plane…';
+  $('conn').className = 'status' + (s.connected ? ' ok' : '');
+  if (!s.connected) return;
+  $('ias').textContent = fmt(s.ias); $('gs').textContent = fmt(s.gs * 1.94384); $('alt').textContent = fmt(s.alt); $('vs').textContent = fmt(s.vs);
+  $('hdg').textContent = String(Math.round(s.hdg ?? 0) % 360).padStart(3, '0');
+  $('cfg').textContent = `${s.flaps === 0 ? 'UP' : s.flaps} / ${s.gearHandle >= 1 ? 'DN' : 'UP'}`;
+  $('n1').textContent = `${fmt(s.n1L)} ${fmt(s.n1R)}`;
+  $('mcp').textContent = `${fmt(s.mcpSpd)} ${String(Math.round(s.mcpHdg ?? 0)).padStart(3,'0')} ${fmt(s.mcpAlt)}`;
+  $('vsp').textContent = s.v1 > 0 ? `${fmt(s.v1)} ${fmt(s.vr)} ${fmt(s.v2)}` : '--';
+  $('abx').textContent = `${s.autobrakeTxt} · ${s.xpdrTxt}`; $('fuel').textContent = fmt(s.fuel); $('fps').textContent = fmt(s.fps);
+  const ll = [s.lat, s.lon]; plane.setLatLng(ll); plane.setIcon(planeIcon(s.hdg ?? 0));
+  if (follow) map.panTo(ll, { animate: false });
+  $('calt').textContent = `${fmt(s.alt)} ft`; $('cgs').textContent = `${fmt(s.gs * 1.94384)} kt`; $('cvs').textContent = `${fmt(s.vs)} fpm`;
+  $('chdg').textContent = String(Math.round(s.hdg ?? 0) % 360).padStart(3, '0') + '°'; $('csq').textContent = String(Math.round(s.squawk ?? 0)).padStart(4, '0');
+  if (dest) { const d = nm(ll, dest); $('cdist').textContent = `${fmt(d)} nm`; if (routeTotal) $('cprog').style.width = Math.max(0, Math.min(100, 100 * (1 - d / routeTotal))) + '%'; }
+  if ($('vcdu').classList.contains('on')) { renderCdu(s.cdu); renderAnnun(s); }
+  if ($('vmcp').classList.contains('on')) renderMcp(s);
+  renderFma(s); lastState = s;
+  $('log').innerHTML = (s.events || []).slice().reverse().map(ev => `<div class="${ev.kind}">${new Date(ev.t).toLocaleTimeString('en-GB')} ${ev.kind === 'say' ? '▸' : ev.kind === 'heard' ? '◂' : '•'} ${esc(ev.text)}</div>`).join('');
+};
+
+// checklists and flows
+let ckName = null; const ticks = {};
+fetch('/api/lists').then(r => r.json()).then(l => {
+  const pick = (n) => { ckName = n; document.querySelectorAll('#cklist button').forEach(x => x.style.borderColor = x.textContent === n ? 'var(--cyan)' : ''); drawCk(); };
+  l.checklists.forEach(n => { const b = document.createElement('button'); b.className = 'q'; b.textContent = n; b.onclick = () => pick(n); $('cklist').appendChild(b); });
+  pick(l.checklists[0]);
+  l.flows.forEach(n => { const b = document.createElement('button'); b.className = 'q'; b.textContent = n + ' flow'; b.onclick = () => runCk(n + ' flow'); $('flowlist').appendChild(b); });
+});
+async function drawCk() {
+  if (!ckName) { $('cklive').innerHTML = '<div class="hd">Choose a checklist</div>'; return; }
+  const c = await fetch('/api/checklist?name=' + encodeURIComponent(ckName)).then(r => r.json());
+  if (!c.items) return;
+  const tk = ticks[ckName] || (ticks[ckName] = {});
+  const rows = c.items.map((x, i) => { const ok = x.manual ? !!tk[x.item] : x.ok; return `<div class="it ${ok ? 'ok' : 'bad'} ${x.manual ? 'man' : ''}" data-m="${x.manual ? esc(x.item) : ''}"><span class="dot">${ok ? '✓' : ''}</span><span>${esc(x.item)}</span><span class="v">${x.manual ? (ok ? 'Checked' : 'Tap to check') : esc(x.text)}</span></div>`; });
+  const all = c.items.every(x => x.manual ? tk[x.item] : x.ok);
+  const html = `<div class="hd"><span>${esc(ckName.toUpperCase())}</span><span>${c.items.filter(x => x.manual ? tk[x.item] : x.ok).length}/${c.items.length}</span></div>` + rows.join('') + (all ? `<div class="done">${esc(ckName.toUpperCase())} CHECKLIST COMPLETE</div>` : '');
+  for (const host of ['cklive']) {
+    $(host).innerHTML = html;
+    $(host).querySelectorAll('.it.man').forEach(el => el.onclick = () => { tk[el.dataset.m] = !tk[el.dataset.m]; drawCk(); });
+  }
+}
+setInterval(() => { if ($('vck').classList.contains('on')) drawCk(); }, 1000);
+$('ckread').onclick = () => { if (ckName) send(ckName + ' checklist'); };
+$('ckreset').onclick = () => { if (ckName) { ticks[ckName] = {}; drawCk(); } };
+async function runCk(text) {
+  $('ckres').innerHTML = `<div class="mono">${esc(text)}…</div>`;
+  const r = await send(text);
+  $('ckres').innerHTML = `<div class="ck"><h2>${esc(r.text || text)}</h2>` + (r.results || []).map(x => `<div class="item"><span>${esc(x.item)}</span><span class="${x.ok ? 'ok' : 'bad'}">${esc(x.text)}</span></div>`).join('') + '</div>';
+}
+
+// voice (en-US, push to talk)
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition, ptt = $('ptt');
+const PTT_IDLE = matchMedia('(pointer: coarse)').matches ? 'Hold to talk' : 'Hold to talk (or Space)'; ptt.textContent = PTT_IDLE;
+if (!SR) { ptt.textContent = 'Voice needs Chrome/Edge on the PC (HTTPS on phones)'; ptt.disabled = true; }
+else {
+  const rec = new SR(); rec.lang = 'en-US'; rec.interimResults = false; rec.maxAlternatives = 1;
+  rec.onresult = async (e) => { const t = e.results[0][0].transcript; const r = await send(t); if (r.results) runCkShow(t, r); };
+  rec.onend = () => { ptt.classList.remove('on'); ptt.setAttribute('aria-pressed', 'false'); ptt.textContent = PTT_IDLE; };
+  const start = (e) => { e.preventDefault(); try { rec.start(); ptt.classList.add('on'); ptt.setAttribute('aria-pressed', 'true'); ptt.textContent = 'Listening…'; } catch {} };
+  const stop = (e) => { e.preventDefault(); try { rec.stop(); } catch {} };
+  ptt.addEventListener('pointerdown', start); ptt.addEventListener('pointerup', stop); ptt.addEventListener('pointerleave', stop);
+  document.addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'INPUT' && !e.repeat && !$('vcdu').classList.contains('on')) start(e); });
+  document.addEventListener('keyup', (e) => { if (e.code === 'Space' && e.target.tagName !== 'INPUT' && !$('vcdu').classList.contains('on')) stop(e); });
+}
+function runCkShow(text, r) { $('ckres').innerHTML = `<div class="ck"><h2>${esc(r.text || text)}</h2>` + r.results.map(x => `<div class="item"><span>${esc(x.item)}</span><span class="${x.ok ? 'ok' : 'bad'}">${esc(x.text)}</span></div>`).join('') + '</div>'; }
+
+// SimBrief and weather
+$('gen').onclick = () => {
+  const o = $('orig').value.trim().toUpperCase(), d = $('dest').value.trim().toUpperCase();
+  if (!o || !d) { $('ofp').textContent = 'Enter origin and destination.'; return; }
+  window.open(`https://www.simbrief.com/system/dispatch.php?orig=${o}&dest=${d}&type=B738`, '_blank');
+  $('ofp').textContent = 'Generate the OFP in SimBrief, then press 2.';
+};
+$('load').onclick = async () => { $('ofp').textContent = 'Loading…'; const p = await post('/api/simbrief'); if (!p.points) { $('ofp').textContent = p.text || 'SimBrief error'; return; } showRoute(p); loadWx(p.orig + ',' + p.dest); };
+$('wx').onclick = () => loadWx([$('orig').value, $('dest').value].filter(Boolean).join(',') || 'KMCO');
+async function loadWx(ids) { const w = await fetch('/api/metar?ids=' + encodeURIComponent(ids)).then(r => r.json()); $('metar').textContent = (w || []).map(x => `${x.raw}\n${x.taf}`).join('\n\n') || 'No weather.'; }
+function showRoute(p) {
+  if (routeLine) routeLine.remove(); if (routeMarks) routeMarks.remove();
+  routeLine = L.polyline(p.points.map(x => [x.lat, x.lon]), { color: '#e86ad8', weight: 3 }).addTo(map);
+  routeMarks = L.layerGroup(p.points.map(x => L.circleMarker([x.lat, x.lon], { radius: 3, color: '#e86ad8' }).bindTooltip(x.id))).addTo(map);
+  map.fitBounds(routeLine.getBounds(), { padding: [30, 30] }); setFollow(false);
+  planPts = p.points.every(x => typeof x.nm === 'number') ? p.points : null; drawProfile();
+  orig = [p.points[0].lat, p.points[0].lon]; dest = [p.points[p.points.length - 1].lat, p.points[p.points.length - 1].lon]; routeTotal = nm(orig, dest);
+  $('corig').textContent = p.orig; $('cdest').textContent = p.dest; $('callsign').textContent = p.name;
+  $('ofp').textContent = `${p.orig} → ${p.dest}   FL${String(Math.round(p.cruise / 100)).padStart(3, '0')}\n${p.route}\nRamp fuel ${p.fuel.ramp} ${p.fuel.units} · ZFW ${p.zfw} · PAX ${p.pax}\nFMC: RTE → CO ROUTE ${p.name}  (SimBrief AIRAC ${p.airac})`;
+}
+// ---------- Vertical profile ----------
+let planPts = null, lastState = null;
+const profOn = (on) => { $('prof').classList.toggle('on', on); };
+$('profBtn').onclick = () => profOn(false); $('profShow').onclick = () => { profOn(true); drawProfile(); };
+if (matchMedia('(max-width: 760px)').matches) profOn(false);
+// along-route distance (nm) of a lat/lon: projection on the nearest planned leg
+function alongRoute(lat, lon) {
+  let best = null;
+  for (let i = 0; i < planPts.length - 1; i++) {
+    const a = planPts[i], b = planPts[i + 1], k = Math.cos(a.lat * Math.PI / 180);
+    const bx = (b.lon - a.lon) * k, by = b.lat - a.lat, px = (lon - a.lon) * k, py = lat - a.lat;
+    const len2 = bx * bx + by * by, u = len2 ? Math.max(0, Math.min(1, (px * bx + py * by) / len2)) : 0;
+    const d = Math.hypot(px - u * bx, py - u * by);
+    if (!best || d < best.d) best = { d, nm: a.nm + u * (b.nm - a.nm) };
+  }
+  return best ? best.nm : 0;
+}
+function drawProfile() {
+  if (!$('prof').classList.contains('on') || !$('vmap').classList.contains('on')) return;
+  const svg = $('profSvg'), W = svg.clientWidth || 600, H = svg.clientHeight || 110, padB = 14;
+  let flown = [], total = 0;
+  if (planPts) { total = planPts[planPts.length - 1].nm; flown = trackPts.map(p => [alongRoute(p[0], p[1]), p[2]]); }
+  else { let c = 0; flown = trackPts.map((p, i) => { if (i) c += nm([trackPts[i - 1][0], trackPts[i - 1][1]], [p[0], p[1]]); return [c, p[2]]; }); total = Math.max(c, 10); }
+  const top = Math.max(5000, ...(planPts || []).map(p => p.alt), ...flown.map(p => p[1]), lastState?.alt || 0) * 1.12;
+  const X = (d) => (d / total) * W, Y = (a) => (H - padB) - (a / top) * (H - padB - 4);
+  let g = '';
+  for (let a = 10000; a < top; a += 10000) g += `<line x1="0" x2="${W}" y1="${Y(a)}" y2="${Y(a)}" stroke="#26313c" stroke-dasharray="3 4"/><text x="2" y="${Y(a) - 2}">FL${a / 100}</text>`;
+  if (planPts) {
+    g += `<polyline fill="none" stroke="#ff5fd2" stroke-width="2" points="${planPts.map(p => `${X(p.nm)},${Y(p.alt)}`).join(' ')}"/>`;
+    const maxAlt = Math.max(...planPts.map(p => p.alt)), tod = [...planPts].reverse().find(p => p.alt === maxAlt);
+    if (tod) g += `<circle cx="${X(tod.nm)}" cy="${Y(tod.alt)}" r="3.5" fill="none" stroke="#ff5fd2"/><text x="${X(tod.nm) + 5}" y="${Y(tod.alt) - 4}" style="fill:#ff5fd2">T/D</text>`;
+    const step = Math.ceil(planPts.length / Math.max(4, Math.floor(W / 70)));
+    let lastX = -99; planPts.forEach((p, i) => { const x = Math.min(W - 30, X(p.nm)); if ((i % step === 0 || i === planPts.length - 1) && x - lastX > 44) { g += `<text x="${x}" y="${H - 2}">${p.id}</text>`; lastX = x; } });
+  }
+  if (flown.length > 1) g += `<polyline fill="none" stroke="#e9edf1" stroke-width="1.6" points="${flown.map(p => `${X(p[0])},${Y(p[1])}`).join(' ')}"/>`;
+  if (lastState?.lat) {
+    const d = planPts ? alongRoute(lastState.lat, lastState.lon) : (flown.length ? flown[flown.length - 1][0] : 0);
+    const x = X(d), y = Y(lastState.alt || 0);
+    g += `<path d="M${x - 6},${y + 4} L${x + 7},${y} L${x - 6},${y - 4} Z" fill="#4fd6f0"/>`;
+    if (planPts) g += `<text x="${W - 4}" y="11" text-anchor="end" style="fill:#4fd6f0">${Math.round(total - d)} nm to go</text>`;
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = g;
+}
+setInterval(drawProfile, 2000);
+fetch('/api/route').then(r => r.json()).then(p => { if (p.points) showRoute(p); });
+</script>
+</body>
+</html>

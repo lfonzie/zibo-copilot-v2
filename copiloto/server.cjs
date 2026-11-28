@@ -1,0 +1,497 @@
+// X-Plane Copilot v2 (Zibo 737-800X, X-Plane 11): UDP 49000 <-> web app on http://localhost:8790
+// Features: live state, moving map, English voice/typed commands, Zibo CDU mirror + keypad,
+// verified checklists, copilot flows, PM callouts and monitoring (Windows TTS), SimBrief, METAR.
+const http = require("node:http");
+const dgram = require("node:dgram");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+
+const PORT = 8790;
+const XP = { host: "127.0.0.1", port: 49000 };
+const XP_DIR = "C:\\X-Plane 11";
+const PILOT_ID = (() => { try { return fs.readFileSync(path.join(__dirname, "..", "ferramentas", "simbrief-usuario.txt"), "utf8").trim(); } catch { return ""; } })();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- UDP ----------
+const sock = dgram.createSocket("udp4");
+const cab = (t) => Buffer.from(t + "\0", "latin1");
+const str = (s, n) => { const b = Buffer.alloc(n); b.write(s, 0, "latin1"); return b; };
+const i32 = (v) => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; };
+const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v); return b; };
+const send = (buf) => sock.send(buf, XP.port, XP.host);
+// Subscriptions go out paced (40 packets every 15 ms): ~1300 RREF packets sent at once lose some on the local UDP buffer
+const subQueue = []; let subTimer = null;
+const sendPaced = (buf) => { subQueue.push(buf); if (!subTimer) subTimer = setInterval(() => { for (let i = 0; i < 40 && subQueue.length; i++) send(subQueue.shift()); if (!subQueue.length) { clearInterval(subTimer); subTimer = null; } }, 15); };
+const cmd = (c) => send(Buffer.concat([cab("CMND"), Buffer.from(c, "latin1")]));
+const setRef = (r, v) => send(Buffer.concat([cab("DREF"), f32(v), str(r, 500)]));
+
+const REFS = {
+  // MCP (Zibo): lights from 738_cockpit_ind.obj, values from the dial datarefs
+  apN1: "laminar/B738/autopilot/n1_status1", apSpeed: "laminar/B738/autopilot/speed_status1", apVnav: "laminar/B738/autopilot/vnav_status2",
+  apLvlChg: "laminar/B738/autopilot/lvl_chg_status", apHdgSel: "laminar/B738/autopilot/hdg_sel_status", apLnav: "laminar/B738/autopilot/lnav_status2",
+  apVorLoc: "laminar/B738/autopilot/vorloc_status", apApp: "laminar/B738/autopilot/app_status", apAltHld: "laminar/B738/autopilot/alt_hld_status",
+  apVs: "laminar/B738/autopilot/vs_status", apCmdA: "laminar/B738/autopilot/cmd_a_status", apCmdB: "laminar/B738/autopilot/cmd_b_status",
+  apCwsA: "laminar/B738/autopilot/cws_a_status", apCwsB: "laminar/B738/autopilot/cws_b_status", apAt: "laminar/B738/autopilot/autothrottle_status1",
+  apMaster: "laminar/B738/autopilot/master_capt_status", apAtArm: "laminar/B738/autopilot/autothrottle_arm_pos", apFd: "laminar/B738/autopilot/flight_director_pos",
+  apDisc: "laminar/B738/autopilot/disconnect_pos", apBank: "laminar/B738/autopilot/bank_angle_pos", apCrs: "laminar/B738/autopilot/course_pilot",
+  mcpSpd: "laminar/B738/autopilot/mcp_speed_dial_kts_mach", mcpHdg: "laminar/B738/autopilot/mcp_hdg_dial", mcpAlt: "laminar/B738/autopilot/mcp_alt_dial",
+  mcpVs: "sim/cockpit2/autopilot/vvi_dial_fpm", mcpVsShow: "laminar/B738/autopilot/ap_vvi_pos",
+  // approach monitoring: radio altitude and captain HSI deviations (dots) with valid flags
+  ra: "sim/cockpit2/gauges/indicators/radio_altimeter_height_ft_pilot",
+  locDots: "sim/cockpit2/radios/indicators/hsi_hdef_dots_pilot", gsDots: "sim/cockpit2/radios/indicators/hsi_vdef_dots_pilot",
+  locValid: "sim/cockpit2/radios/indicators/hsi_display_horizontal_pilot", gsValid: "sim/cockpit2/radios/indicators/hsi_display_vertical_pilot",
+  fmcExec: "laminar/B738/indicators/fmc_exec_lights", fmcMsg: "laminar/B738/fmc/fmc_message", fmcFail: "laminar/B738/fmc/fmc_fail",
+  lat: "sim/flightmodel/position/latitude", lon: "sim/flightmodel/position/longitude",
+  hdg: "sim/flightmodel/position/true_psi", alt: "sim/flightmodel/misc/h_ind", agl: "sim/flightmodel/position/y_agl",
+  ias: "sim/flightmodel/position/indicated_airspeed", gs: "sim/flightmodel/position/groundspeed", vs: "sim/flightmodel/position/vh_ind_fpm",
+  flapHandle: "laminar/B738/flt_ctrls/flap_lever", gearHandle: "sim/cockpit2/controls/gear_handle_down",
+  onGround: "sim/flightmodel/failures/onground_any",
+  n1L: "sim/flightmodel/engine/ENGN_N1_[0]", n1R: "sim/flightmodel/engine/ENGN_N1_[1]",
+  mcpSpd: "sim/cockpit2/autopilot/airspeed_dial_kts_mach", mcpHdg: "laminar/B738/autopilot/mcp_hdg_dial", mcpAlt: "laminar/B738/autopilot/mcp_alt_dial",
+  v1: "laminar/B738/FMS/v1_set", vr: "laminar/B738/FMS/vr_set", v2: "laminar/B738/FMS/v2_set", vref: "laminar/B738/FMS/vref",
+  speedbrake: "sim/cockpit2/controls/speedbrake_ratio", speedbrakeArmed: "laminar/B738/annunciator/speedbrake_armed",
+  parkBrake: "sim/cockpit2/controls/parking_brake_ratio",
+  autobrake: "laminar/B738/autobrake/autobrake_pos", xpdrPos: "laminar/B738/knob/transponder_pos", squawk: "sim/cockpit/radios/transponder_code",
+  seatbelt: "laminar/B738/toggle_switch/seatbelt_sign_pos", trim: "sim/cockpit2/controls/elevator_trim", trimCalc: "laminar/B738/FMS/trim_calc",
+  baro: "laminar/B738/EFIS/baro_sel_in_hg_pilot", baroStd: "laminar/B738/EFIS/baro_set_std_pilot", dh: "laminar/B738/pfd/dh_pilot",
+  masterCaution: "laminar/B738/annunciator/master_caution_light", irsL: "laminar/B738/toggle_switch/irs_left", irsR: "laminar/B738/toggle_switch/irs_right",
+  apu: "laminar/B738/switches/apu_start", cmdA: "laminar/B738/autopilot/cmd_a_status", fuel: "sim/flightmodel/weight/m_fuel_total",
+  // Zibo overhead switch positions (verified 28/11/2026 against the Zibo cockpit manipulators)
+  beacon: "sim/cockpit2/switches/beacon_on",
+  taxiPos: "laminar/B738/toggle_switch/taxi_light_brightness_pos",           // 0 OFF .. 2 ON (cmd _dn increases)
+  posLight: "laminar/B738/toggle_switch/position_light_pos",                  // -1 STEADY, 0 OFF, 1 STROBE & STEADY (cmd _up increases)
+  landRetL: "laminar/B738/switch/land_lights_ret_left_pos", landRetR: "laminar/B738/switch/land_lights_ret_right_pos", // 0 RETRACT, 1 EXT OFF, 2 ON
+  landFixL: "laminar/B738/switch/land_lights_left_pos", landFixR: "laminar/B738/switch/land_lights_right_pos",          // 0/1
+  logo: "laminar/B738/toggle_switch/logo_light", wing: "laminar/B738/toggle_switch/wing_light",
+  rwyL: "laminar/B738/toggle_switch/rwy_light_left", rwyR: "laminar/B738/toggle_switch/rwy_light_right",
+  sbLever: "laminar/B738/flt_ctrls/speedbrake_lever",                          // 0 DOWN, 0.0889 ARMED, 1 UP
+  gearZibo: "laminar/B738/controls/gear_handle_down",                         // 0 UP, 0.5 OFF, 1 DOWN
+  paused: "sim/time/paused", framePeriod: "sim/time/framerate_period",
+};
+const keys = Object.keys(REFS);
+// CDU text lines (24 chars each), read as byte arrays
+// Zibo CDU layers: L white large, S white small, G green, M magenta, I inverse, X small label row, LX large on label row, C title centre
+const CDU_LINES = ["Line00_L", "Line00_S", "Line00_G", "Line00_M", "Line00_I", "Line00_C"];
+for (let i = 1; i <= 6; i++) CDU_LINES.push(`Line0${i}_X`, `Line0${i}_L`, `Line0${i}_S`, `Line0${i}_G`, `Line0${i}_M`, `Line0${i}_I`);
+CDU_LINES.push("Line01_LX", "Line06_LX", "Line04_SI", "Line_entry", "Line_entry_I");
+const CDU_BASE = 1000;
+const cduBytes = {}; CDU_LINES.forEach((l) => (cduBytes[l] = new Array(24).fill(32)));
+// Line lengths from the copilot_cdu xlua helper (the Zibo does not pad short lines; RREF past the end returns garbage)
+const LEN_BASE = 900; const cduLen = new Array(CDU_LINES.length).fill(-1);
+
+const state = { connected: false, lastUpdate: 0 };
+function subscribe(on) {
+  keys.forEach((k, i) => sendPaced(Buffer.concat([cab("RREF"), i32(on ? 10 : 0), i32(i), str(REFS[k], 400)])));
+  CDU_LINES.forEach((l, li) => { for (let c = 0; c < 24; c++) sendPaced(Buffer.concat([cab("RREF"), i32(on ? 4 : 0), i32(CDU_BASE + li * 24 + c), str(`laminar/B738/fmc1/${l}[${c}]`, 400)])); });
+  CDU_LINES.forEach((l, li) => sendPaced(Buffer.concat([cab("RREF"), i32(on ? 4 : 0), i32(LEN_BASE + li), str(`copilot/fmc1/len[${li}]`, 400)])));
+}
+sock.on("message", (m) => {
+  if (m.toString("latin1", 0, 4) !== "RREF") return;
+  for (let o = 5; o + 8 <= m.length; o += 8) {
+    const idx = m.readInt32LE(o), v = m.readFloatLE(o + 4);
+    if (idx >= CDU_BASE) { const j = idx - CDU_BASE; const l = CDU_LINES[Math.floor(j / 24)]; if (l) cduBytes[l][j % 24] = v; }
+    else if (idx >= LEN_BASE) { if (idx - LEN_BASE < cduLen.length) cduLen[idx - LEN_BASE] = v; }
+    else { const k = keys[idx]; if (k) state[k] = v; }
+  }
+  state.connected = true; state.lastUpdate = Date.now();
+});
+const subscribeLen = () => CDU_LINES.forEach((l, li) => sendPaced(Buffer.concat([cab("RREF"), i32(4), i32(LEN_BASE + li), str(`copilot/fmc1/len[${li}]`, 400)])));
+sock.bind(0, () => { subscribe(true); setInterval(() => {
+  if (Date.now() - state.lastUpdate > 3000) { state.connected = false; subscribe(true); }
+  else if (!cduHelper()) subscribeLen(); // helper dataref appears only after the Zibo finishes loading
+}, 3000); });
+const cduHelper = () => cduLen.some((n) => n > 0);
+const cduText = () => Object.fromEntries(CDU_LINES.map((l, li) => [l, cduBytes[l].map((b, c) => (cduHelper() && c >= cduLen[li]) ? " " : (b >= 32 && b < 127 ? String.fromCharCode(b) : b === 0 ? " " : "*")).join("")]));
+
+// ---------- Speech ----------
+let tts = null;
+const events = [];
+function log(kind, text) { events.push({ t: Date.now(), kind, text }); if (events.length > 60) events.shift(); }
+function say(text) {
+  if (!tts || tts.exitCode !== null) tts = spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "tts.ps1")], { stdio: ["pipe", "ignore", "ignore"] });
+  tts.stdin.write(text.replace(/[\r\n]/g, " ") + "\n"); log("say", text);
+}
+
+// ---------- Helpers ----------
+const DETENTS = [0, 1, 2, 5, 10, 15, 25, 30, 40];
+const flapsNow = () => DETENTS[Math.round((state.flapHandle ?? 0) * 8)];
+const AUTOBRAKE = ["RTO", "OFF", "1", "2", "3", "MAX"];
+const XPDR = ["TEST", "STBY", "ALT OFF", "XPNDR", "TA ONLY", "TA/RA"];
+const SEAT = ["OFF", "AUTO", "ON"];
+async function stepTo(key, target, cmdUp, cmdDn, max = 8) {
+  for (let i = 0; i < max; i++) { const cur = Math.round(state[key] ?? 0); if (cur === target) return true; cmd(cur < target ? cmdUp : cmdDn); await wait(350); }
+  return Math.round(state[key] ?? 0) === target;
+}
+async function flapsTo(detent) {
+  const target = DETENTS.indexOf(detent), idx = () => Math.round((state.flapHandle ?? 0) * 8);
+  const cur = idx(), steps = Math.abs(target - cur);
+  for (let i = 0; i < steps; i++) { cmd(cur < target ? "sim/flight_controls/flaps_down" : "sim/flight_controls/flaps_up"); await wait(150); }
+  for (let i = 0; i < 15 && idx() !== target; i++) await wait(200);
+  return idx() === target;
+}
+const NUMW = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, niner: 9, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, hundred: 100, thousand: 1000 };
+function numberFrom(t) {
+  const d = t.match(/\d[\d,.]*/); if (d) return Number(d[0].replace(/,/g, ""));
+  const w = t.split(/\s+/).map((x) => NUMW[x]).filter((x) => x !== undefined); if (!w.length) return NaN;
+  if (w.every((x) => x < 10)) return Number(w.join(""));
+  // Aviation style: digits are read one by one, then "thousand"/"hundred" ("one two thousand five hundred" = 12500)
+  let total = 0, digits = "";
+  for (const x of w) {
+    if (x === 1000 || x === 100) { total += Number(digits || "1") * x; digits = ""; }
+    else if (x < 10) digits += String(x); else total += x;
+  }
+  return total + (digits ? Number(digits) : 0);
+}
+const FLAPW = { up: 0, zero: 0, one: 1, two: 2, five: 5, ten: 10, fifteen: 15, "twenty five": 25, thirty: 30, forty: 40 };
+
+// ---------- Commands ----------
+// Light helpers using the Zibo switches
+const landingOn = () => Math.round(state.landRetL) === 2 && Math.round(state.landRetR) === 2 && state.landFixL >= 1 && state.landFixR >= 1;
+const landingOff = () => Math.round(state.landRetL) <= 1 && Math.round(state.landRetR) <= 1 && !(state.landFixL >= 1) && !(state.landFixR >= 1);
+async function landingLights(on) {
+  if (on) { cmd("laminar/B738/spring_switch/landing_lights_all"); for (let i = 0; i < 10 && !landingOn(); i++) await wait(150); return landingOn(); }
+  setRef(REFS.landFixL, 0); setRef(REFS.landFixR, 0);
+  await stepTo("landRetL", 0, "laminar/B738/switch/land_lights_ret_left_dn", "laminar/B738/switch/land_lights_ret_left_up");
+  await stepTo("landRetR", 0, "laminar/B738/switch/land_lights_ret_right_dn", "laminar/B738/switch/land_lights_ret_right_up");
+  return landingOff();
+}
+const sbArmed = () => (state.sbLever ?? 0) > 0.05 && (state.sbLever ?? 0) < 0.13;
+async function onOff(key, want, cmdOn, cmdOff) { cmd(want ? cmdOn : cmdOff); for (let i = 0; i < 8; i++) { await wait(150); if ((state[key] >= 1) === want) return true; } return false; }
+const ZIBO = [
+  [/^landing lights? on/, () => landingLights(true), "Landing lights on"],
+  [/^landing lights? off/, () => landingLights(false), "Landing lights off"],
+  [/^taxi lights? on/, () => stepTo("taxiPos", 2, "laminar/B738/toggle_switch/taxi_light_brightness_pos_dn", "laminar/B738/toggle_switch/taxi_light_brightness_pos_up"), "Taxi light on"],
+  [/^taxi lights? off/, () => stepTo("taxiPos", 0, "laminar/B738/toggle_switch/taxi_light_brightness_pos_dn", "laminar/B738/toggle_switch/taxi_light_brightness_pos_up"), "Taxi light off"],
+  [/^strobes?( lights?)? on/, () => stepTo("posLight", 1, "laminar/B738/toggle_switch/position_light_up", "laminar/B738/toggle_switch/position_light_down"), "Strobes on"],
+  [/^(strobes?( lights?)? off|position lights? steady)/, () => stepTo("posLight", -1, "laminar/B738/toggle_switch/position_light_up", "laminar/B738/toggle_switch/position_light_down"), "Position lights steady"],
+  [/^position lights? off/, () => stepTo("posLight", 0, "laminar/B738/toggle_switch/position_light_up", "laminar/B738/toggle_switch/position_light_down"), "Position lights off"],
+  [/^(beacon|anti collision)( lights?)? on/, () => onOff("beacon", true, "sim/lights/beacon_lights_on", "sim/lights/beacon_lights_off"), "Beacon on"],
+  [/^(beacon|anti collision)( lights?)? off/, () => onOff("beacon", false, "sim/lights/beacon_lights_on", "sim/lights/beacon_lights_off"), "Beacon off"],
+  [/^logo lights? on/, () => onOff("logo", true, "laminar/B738/switch/logo_light_on", "laminar/B738/switch/logo_light_off"), "Logo light on"],
+  [/^logo lights? off/, () => onOff("logo", false, "laminar/B738/switch/logo_light_on", "laminar/B738/switch/logo_light_off"), "Logo light off"],
+  [/^wing lights? on/, () => onOff("wing", true, "laminar/B738/switch/wing_light_on", "laminar/B738/switch/wing_light_off"), "Wing lights on"],
+  [/^wing lights? off/, () => onOff("wing", false, "laminar/B738/switch/wing_light_on", "laminar/B738/switch/wing_light_off"), "Wing lights off"],
+  [/^(runway turn ?off|turn ?off) lights? on/, async () => { cmd("laminar/B738/switch/rwy_light_left_on"); cmd("laminar/B738/switch/rwy_light_right_on"); await wait(400); return state.rwyL >= 1 && state.rwyR >= 1; }, "Runway turnoff lights on"],
+  [/^(runway turn ?off|turn ?off) lights? off/, async () => { cmd("laminar/B738/switch/rwy_light_left_off"); cmd("laminar/B738/switch/rwy_light_right_off"); await wait(400); return !(state.rwyL >= 1) && !(state.rwyR >= 1); }, "Runway turnoff lights off"],
+  [/^gear down/, async () => { cmd("laminar/B738/push_button/gear_down"); for (let i = 0; i < 8 && !(state.gearZibo > 0.9); i++) await wait(150); return state.gearZibo > 0.9; }, "Gear down"],
+  [/^gear off/, async () => { cmd("laminar/B738/push_button/gear_off"); for (let i = 0; i < 8 && Math.abs((state.gearZibo ?? 0) - 0.5) > 0.2; i++) await wait(150); return Math.abs((state.gearZibo ?? 0) - 0.5) <= 0.2; }, "Gear off"],
+];
+const SIMPLE = [
+  [/^l ?nav/, "laminar/B738/autopilot/lnav_press", "L NAV"], [/^v ?nav/, "laminar/B738/autopilot/vnav_press", "V NAV"],
+  [/^(level change|flch|lvl chg)/, "laminar/B738/autopilot/lvl_chg_press", "Level change"],
+  [/^heading select/, "laminar/B738/autopilot/hdg_sel_press", "Heading select"],
+  [/^(command a|cmd a|autopilot (on|engage))/, "laminar/B738/autopilot/cmd_a_press", "Command A"],
+];
+async function runCommand(raw, quiet = false) {
+  const t = String(raw || "").toLowerCase().replace(/[!?]/g, "").replace(/\s+/g, " ").trim().replace(/\.$/, "");
+  if (!quiet) log("heard", t);
+  const r = (text, ok) => { if (!quiet) say(text); return { ok, text }; };
+  let m;
+  if ((m = t.match(/^(.+) (checklist)$/))) return runChecklist(m[1]);
+  if ((m = t.match(/^(?:do the |run the )?(.+?) (flow|procedure)$/))) return runFlow(m[1]);
+  if ((m = t.match(/^flaps? (.+)$/))) {
+    let d = FLAPW[m[1].trim()]; if (d === undefined) d = numberFrom(m[1]); if (!DETENTS.includes(d)) return r(`Unable, flaps ${m[1]}`, false);
+    const ok = await flapsTo(d); return r(ok ? `Flaps ${d === 0 ? "up" : d}` : "Flaps not confirmed", ok);
+  }
+  if (/^gear (up|retract)/.test(t)) {
+    if (state.onGround >= 1) return r("Unable, on ground", false);
+    cmd("laminar/B738/push_button/gear_up"); for (let i = 0; i < 8 && state.gearZibo > 0.1; i++) await wait(150);
+    return r(state.gearZibo <= 0.1 ? "Gear up" : "Gear not confirmed", state.gearZibo <= 0.1);
+  }
+  for (const [re, act, readback] of ZIBO) if (re.test(t)) { const ok = await act(); return r(ok ? readback : `${readback}, not confirmed`, ok); }
+  if ((m = t.match(/^(?:set )?speed (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 100 && n <= 340)) return r("Unable, speed", false); setRef(REFS.mcpSpd, n); return r(`Speed ${n} set`, true); }
+  if ((m = t.match(/^(?:set )?heading (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 360)) return r("Unable, heading", false); setRef(REFS.mcpHdg, n % 360); return r(`Heading ${String(n).padStart(3, "0")} set`, true); }
+  if ((m = t.match(/^(?:climb |descend )?(?:to )?(?:flight level|fl) (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 10 && n <= 410)) return r("Unable, flight level", false); setRef(REFS.mcpAlt, n * 100); return r(`Flight level ${n} set`, true); }
+  if ((m = t.match(/^(?:set )?altitude (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 41000)) return r("Unable, altitude", false); setRef(REFS.mcpAlt, Math.round(n / 100) * 100); return r(`Altitude ${n} set`, true); }
+  if (/^parking brake (set|on)/.test(t)) { setRef(REFS.parkBrake, 1); return r("Parking brake set", true); }
+  if (/^parking brake (release|off)/.test(t)) { setRef(REFS.parkBrake, 0); return r("Parking brake released", true); }
+  if ((m = t.match(/^auto ?brakes? (.+)$/))) {
+    const w = m[1].replace(/one/, "1").replace(/two/, "2").replace(/three/, "3").replace(/maximum/, "max").toUpperCase().replace(/ /g, "");
+    const i = AUTOBRAKE.indexOf(w); if (i < 0) return r("Unable, autobrake", false);
+    const ok = await stepTo("autobrake", i, "laminar/B738/knob/autobrake_up", "laminar/B738/knob/autobrake_dn"); return r(ok ? `Autobrake ${AUTOBRAKE[i]}` : "Autobrake not confirmed", ok);
+  }
+  if ((m = t.match(/^(?:transponder|tcas) (.+)$/))) {
+    const w = m[1].replace(/standby/, "stby").replace(/ta ?ra|ta and ra|t a r a/, "ta/ra").replace(/ta only|t a only/, "ta only").toUpperCase();
+    const i = XPDR.indexOf(w); if (i < 0) return r("Unable, transponder", false);
+    const ok = await stepTo("xpdrPos", i, "laminar/B738/knob/transponder_mode_up", "laminar/B738/knob/transponder_mode_dn"); return r(ok ? `Transponder ${XPDR[i]}` : "Transponder not confirmed", ok);
+  }
+  if ((m = t.match(/^squawk (.+)$/))) { const n = numberFrom(m[1]); if (!/^[0-7]{4}$/.test(String(n).padStart(4, "0"))) return r("Unable, squawk", false); setRef(REFS.squawk, n); return r(`Squawk ${String(n).padStart(4, "0")}`, true); }
+  if ((m = t.match(/^seat ?belts?( signs?)? (on|off|auto)/))) {
+    const i = SEAT.indexOf(m[2].toUpperCase()); const ok = await stepTo("seatbelt", i, "laminar/B738/toggle_switch/seatbelt_sign_dn", "laminar/B738/toggle_switch/seatbelt_sign_up"); return r(ok ? `Seatbelts ${SEAT[i].toLowerCase()}` : "Seatbelts not confirmed", ok);
+  }
+  if (/^(arm )?speed ?brakes? arm/.test(t) || /^arm (the )?speed ?brakes?/.test(t)) { setRef(REFS.sbLever, 0.0889); await wait(400); return r(sbArmed() ? "Speedbrake armed" : "Speedbrake not confirmed", sbArmed()); }
+  if (/^speed ?brakes? (down|stow|retract)/.test(t)) { setRef(REFS.sbLever, 0); await wait(400); return r((state.sbLever ?? 1) < 0.02 ? "Speedbrake down" : "Speedbrake not confirmed", (state.sbLever ?? 1) < 0.02); }
+  if (/^(altimeters? |set )?(standard|std|two nine nine two standard)$/.test(t) || /^altimeters? standard/.test(t)) {
+    if (!(state.baroStd >= 1)) { cmd("laminar/B738/EFIS_control/capt/push_button/std_press"); cmd("laminar/B738/EFIS_control/fo/push_button/std_press"); } return r("Standard set", true);
+  }
+  if ((m = t.match(/^(?:set )?(?:altimeters?|qnh|baro) (.+)$/))) {
+    let n = numberFrom(m[1]); if (!(n > 0)) return r("Unable, altimeter", false);
+    const inhg = n >= 900 ? n / 33.8639 : n >= 2800 ? n / 100 : n; if (inhg < 27 || inhg > 32) return r("Unable, altimeter", false);
+    if (state.baroStd >= 1) { cmd("laminar/B738/EFIS_control/capt/push_button/std_press"); cmd("laminar/B738/EFIS_control/fo/push_button/std_press"); await wait(300); }
+    setRef(REFS.baro, inhg); setRef("laminar/B738/EFIS/baro_sel_in_hg_copilot", inhg);
+    return r(n >= 900 ? `QNH ${n} set` : `Altimeter ${inhg.toFixed(2)} set`, true);
+  }
+  if ((m = t.match(/^(?:set )?(?:minimums|minima|decision height|da) (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 9000)) return r("Unable, minimums", false); setRef(REFS.dh, n); return r(`Minimums ${n} set`, true); }
+  if (/^(start (the )?apu|apu start)/.test(t)) {
+    cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn"); await wait(400); cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn");
+    return r("APU starting", true);
+  }
+  if ((m = t.match(/^(?:fmc|cdu) (?:type )?(.+)$/))) { await cduType(m[1].toUpperCase().replace(/ /g, "")); return r("Typed", true); }
+  for (const [re, c, readback] of SIMPLE) if (re.test(t)) { cmd(c); return r(readback, true); }
+  return r("Say again", false);
+}
+
+// ---------- CDU ----------
+const CDU_KEYS = new Set(["1L", "2L", "3L", "4L", "5L", "6L", "1R", "2R", "3R", "4R", "5R", "6R", ..."0123456789".split(""), "period", "minus", "slash", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""), "SP", "clr", "del", "prev_page", "next_page", "init_ref", "menu", "n1_lim", "rte", "legs", "fix", "clb", "crz", "des", "dep_app", "hold", "prog", "exec"]);
+// MCP buttons and knobs: only these Zibo commands (from the b738_cockpit.obj manipulators) are accepted
+const MCP_CMDS = new Set(["n1_press","speed_press","vnav_press","lvl_chg_press","hdg_sel_press","lnav_press","vorloc_press","app_press","alt_hld_press","vs_press",
+  "cmd_a_press","cmd_b_press","cws_a_press","cws_b_press","autothrottle_arm_toggle","flight_director_toggle","disconnect_toggle","change_over_press","spd_interv","alt_interv",
+  "heading_up","heading_dn","altitude_up","altitude_dn","course_pilot_up","course_pilot_dn","bank_angle_up","bank_angle_dn","left_toga_press","left_at_dis_press","capt_disco_press"]);
+const MCP_SIM = { spd_up: "sim/autopilot/airspeed_up", spd_dn: "sim/autopilot/airspeed_down", vs_up: "sim/autopilot/vertical_speed_up", vs_dn: "sim/autopilot/vertical_speed_down" };
+function mcpAction(b) {
+  const n = Math.max(1, Math.min(50, Number(b.times) || 1));
+  if (MCP_CMDS.has(b.action)) { for (let i = 0; i < n; i++) cmd(`laminar/B738/autopilot/${b.action}`); return true; }
+  if (MCP_SIM[b.action]) { for (let i = 0; i < n; i++) cmd(MCP_SIM[b.action]); return true; }
+  const v = Number(b.value);
+  if (b.set === "spd" && v >= 100 && v <= 400) { setRef("sim/cockpit2/autopilot/airspeed_dial_kts_mach", v); return true; }
+  if (b.set === "hdg" && v >= 0 && v <= 360) { setRef("laminar/B738/autopilot/mcp_hdg_dial", v % 360); return true; }
+  if (b.set === "alt" && v >= 0 && v <= 41000) { setRef("laminar/B738/autopilot/mcp_alt_dial", Math.round(v / 100) * 100); return true; }
+  if (b.set === "vs" && v >= -7900 && v <= 6000) { setRef("sim/cockpit2/autopilot/vvi_dial_fpm", Math.round(v / 100) * 100); return true; }
+  return false;
+}
+function cduKey(k) { if (!CDU_KEYS.has(k)) return false; cmd(`laminar/B738/button/fmc1_${k}`); return true; }
+async function cduType(text) {
+  for (const ch of text) { const k = ch === "." ? "period" : ch === "-" ? "minus" : ch === "/" ? "slash" : ch === " " ? "SP" : ch; if (cduKey(k)) await wait(120); }
+}
+
+// ---------- Checklists (Boeing 737NG style, verified against the sim) ----------
+const yes = (ok, good, bad) => ({ ok, text: ok ? good : bad });
+const CHECKLISTS = {
+  "before start": [
+    ["Parking brake", () => yes(state.parkBrake > 0.5, "Set", "Not set")],
+    ["Passenger signs", () => yes(state.seatbelt >= 1, SEAT[Math.round(state.seatbelt)], "Seatbelts off")],
+    ["Fuel", () => ({ ok: true, text: `${Math.round(state.fuel ?? 0)} kilograms` })],
+    ["MCP", () => ({ ok: true, text: `Speed ${Math.round(state.mcpSpd)}, heading ${String(Math.round(state.mcpHdg)).padStart(3, "0")}, altitude ${Math.round(state.mcpAlt)}` })],
+    ["Takeoff speeds", () => yes(state.v1 > 0 && state.vr > 0, `V1 ${Math.round(state.v1)}, VR ${Math.round(state.vr)}, V2 ${Math.round(state.v2)}`, "Not set in the FMC")],
+    ["Stabilizer trim", () => ({ ok: true, text: state.trimCalc > 0 ? `FMC ${state.trimCalc.toFixed(1)} units, check set` : "Check set" })],
+    ["Beacon", () => yes(state.beacon >= 1, "On", "Off")],
+  ],
+  "before takeoff": [
+    ["Flaps", () => yes(flapsNow() > 0 && flapsNow() <= 25, `${flapsNow()}, green light`, flapsNow() === 0 ? "Up, not set for takeoff" : `${flapsNow()}, check`)],
+    ["Stabilizer trim", () => ({ ok: true, text: state.trimCalc > 0 ? `FMC ${state.trimCalc.toFixed(1)} units, check set` : "Check set" })],
+    ["Autobrake", () => yes(Math.round(state.autobrake) === 0, "RTO", AUTOBRAKE[Math.round(state.autobrake)] ?? "Check")],
+    ["Speedbrake", () => yes((state.sbLever ?? 0) < 0.02, "Down detent", sbArmed() ? "Armed, should be down" : "Not down")],
+    ["Transponder", () => yes(Math.round(state.xpdrPos) === 5, "TA RA", XPDR[Math.round(state.xpdrPos)] ?? "Check")],
+    ["Landing lights", () => yes(landingOn(), "On", "Off")],
+    ["Position and strobe", () => yes(Math.round(state.posLight) === 1, "Strobe and steady", Math.round(state.posLight) === -1 ? "Steady only" : "Off")],
+  ],
+  "approach": [
+    ["Altimeters", () => yes(!(state.baroStd >= 1), `${(state.baro ?? 0).toFixed(2)} set`, "Still on standard")],
+    ["Minimums", () => yes(state.dh > 0, `${Math.round(state.dh)} set`, "Not set")],
+    ["Autobrake", () => yes(Math.round(state.autobrake) >= 2, AUTOBRAKE[Math.round(state.autobrake)], AUTOBRAKE[Math.round(state.autobrake)] ?? "Check")],
+    ["Vref", () => yes(state.vref > 0, `${Math.round(state.vref)}`, "Not set in the FMC")],
+  ],
+  "landing": [
+    ["Speedbrake", () => yes(sbArmed(), state.speedbrakeArmed >= 1 ? "Armed, green light" : "Armed", "Not armed")],
+    ["Landing gear", () => yes(state.gearZibo > 0.9, "Down, three green", state.gearZibo > 0.4 ? "Off" : "Up")],
+    ["Flaps", () => yes(flapsNow() >= 15, `${flapsNow()}, green light`, `${flapsNow()}, not landing flaps`)],
+  ],
+  "shutdown": [
+    ["Parking brake", () => yes(state.parkBrake > 0.5, "Set", "Not set")],
+    ["Engines", () => yes((state.n1L ?? 0) < 5 && (state.n1R ?? 0) < 5, "Cutoff", "Still running")],
+    ["Seatbelts", () => yes(Math.round(state.seatbelt) === 0, "Off", SEAT[Math.round(state.seatbelt)])],
+    ["Beacon", () => yes(!(state.beacon >= 1), "Off", "On")],
+  ],
+};
+let checklistRunning = false;
+async function runChecklist(nameRaw) {
+  const name = Object.keys(CHECKLISTS).find((k) => nameRaw.includes(k));
+  if (!name) { say("Unable, checklist"); return { ok: false, text: "Unknown checklist" }; }
+  if (checklistRunning) return { ok: false, text: "Checklist in progress" };
+  checklistRunning = true;
+  const results = [];
+  try {
+    say(`${name} checklist`);
+    for (const [item, check] of CHECKLISTS[name]) {
+      const res = check(); results.push({ item, ...res });
+      say(`${item}. ${res.text}${res.ok ? "" : ". Check."}`);
+      await wait(1500);
+    }
+    const bad = results.filter((x) => !x.ok).length;
+    say(bad ? `${name} checklist, ${bad} item${bad > 1 ? "s" : ""} to check` : `${name} checklist complete`);
+  } finally { checklistRunning = false; }
+  return { ok: results.every((x) => x.ok), text: `${name} checklist`, results };
+}
+
+// Live (silent) evaluation for the visual checklist in the app. Items marked manual need a pilot tick.
+const MANUAL = { "before start": ["Flight deck preparation", "Doors closed"], "before takeoff": ["Takeoff briefing", "Cabin secure"], approach: ["Approach briefing"], landing: ["Cabin secure"], shutdown: ["APU or external power"] };
+function evaluateChecklist(name) {
+  if (!CHECKLISTS[name]) return null;
+  return { name, items: [...(MANUAL[name] || []).map((item) => ({ item, manual: true })), ...CHECKLISTS[name].map(([item, check]) => { try { return { item, ...check() }; } catch { return { item, ok: false, text: "No data" }; } })] };
+}
+
+// Flight track for the map (kept for the whole session; reset when a new flight starts on the ground).
+const track = [];
+// GPX export (opens in Google Earth, Little Navmap, etc.). Altitude in metres as GPX requires; time from the PC clock.
+function trackGpx() {
+  const name = route ? `${route.orig}-${route.dest}` : "Zibo flight";
+  const pts = track.map(([la, lo, alt, ts]) => `<trkpt lat="${la}" lon="${lo}"><ele>${Math.round(alt * 0.3048)}</ele>${ts ? `<time>${new Date(ts * 1000).toISOString()}</time>` : ""}</trkpt>`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Zibo Copilot" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${name}</name><trkseg>\n${pts}\n</trkseg></trk>\n</gpx>\n`;
+}
+// Logbook: after each landing the flight is saved to copiloto\voos\<date>_<route>.gpx
+function saveFlight() {
+  if (track.length < 10) return;
+  const dir = path.join(__dirname, "voos"); fs.mkdirSync(dir, { recursive: true });
+  const d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`;
+  const file = path.join(dir, `${stamp}_${route ? route.orig + route.dest : "voo"}.gpx`);
+  fs.writeFileSync(file, trackGpx()); log("info", `Flight saved: ${path.basename(file)}`);
+}
+setInterval(() => {
+  if (!state.connected || state.paused || !(state.lat || state.lon)) return;
+  const last = track[track.length - 1];
+  if ((state.gs ?? 0) < 1 && last) return;
+  if (!last || Math.hypot(last[0] - state.lat, last[1] - state.lon) > 0.0005) track.push([+state.lat.toFixed(5), +state.lon.toFixed(5), Math.round(state.alt ?? 0), Math.round(Date.now() / 1000)]);
+  if (track.length > 20000) track.splice(0, track.length - 20000);
+}, 2000);
+
+// ---------- Flows (copilot acts) ----------
+const FLOWS = {
+  "before start": ["seatbelts on", "beacon on", "transponder stby"],
+  "before taxi": ["taxi light on", "autobrake rto"],
+  "before takeoff": ["transponder ta/ra", "landing lights on", "strobes on", "taxi light off"],
+  "after takeoff": ["gear up", "autobrake off"],
+  "approach": ["autobrake 2", "seatbelts on"],
+  "after landing": ["speedbrake down", "flaps up", "strobes off", "landing lights off", "taxi light on", "transponder stby", "autobrake off", "start apu"],
+  "shutdown": ["parking brake set", "beacon off", "seatbelts off", "taxi light off"],
+};
+async function runFlow(nameRaw) {
+  const name = Object.keys(FLOWS).find((k) => nameRaw.includes(k));
+  if (!name) { say("Unable, flow"); return { ok: false, text: "Unknown flow" }; }
+  say(`${name} flow`);
+  const results = [];
+  for (const step of FLOWS[name]) { const res = await runCommand(step, true); results.push({ item: step, ...res }); await wait(300); }
+  const bad = results.filter((x) => !x.ok).map((x) => x.item);
+  say(bad.length ? `${name} flow complete, check ${bad.join(", ")}` : `${name} flow complete`);
+  return { ok: !bad.length, text: `${name} flow`, results };
+}
+
+// ---------- Approach callouts (PM duties the Zibo GPWS does not do) ----------
+// Stabilized criteria (typical 737 SOP): gear down, landing flaps, speed Vref-5..Vref+20, sink rate <= 1000 fpm.
+function stabilityProblems() {
+  const p = [], f = flapsNow(), ias = state.ias ?? 0, vref = state.vref ?? 0, vs = state.vs ?? 0;
+  if (!(state.gearZibo > 0.9)) p.push("gear");
+  if (!(f === 30 || f === 40)) p.push("flaps");
+  if (vref > 80 && (ias > vref + 20 || ias < vref - 5)) p.push(ias > vref + 20 ? "speed high" : "speed low");
+  if (vs < -1000) p.push("sink rate");
+  return p;
+}
+function approachCallouts(once) {
+  const ra = state.ra ?? 9999, vs = state.vs ?? 0, descending = vs < -300;
+  if (!descending || ra > 5000) return;
+  if ((state.locValid ?? 0) > 0.5 && Math.abs(state.locDots ?? 9) < 2.4 && ra < 5000) once("loc", "Localizer alive");
+  if ((state.gsValid ?? 0) > 0.5 && Math.abs(state.gsDots ?? 9) < 2.4 && ra < 5000) once("gs", "Glideslope alive");
+  if (ra < 1050 && ra > 950) { const p = stabilityProblems(); once("st1000", p.length ? `One thousand, not stabilized, ${p.join(", ")}` : "One thousand, stabilized"); }
+  if (ra < 550 && ra > 450) { const p = stabilityProblems(); once("st500", p.length ? `Five hundred, not stabilized, ${p.join(", ")}. Go around` : "Five hundred, stabilized"); }
+  // continuous deviations below 1000 ft (each at most every 10 s)
+  const nag = (k, text) => { if (!co.said.has(k)) { co.said.add(k); say(text); setTimeout(() => co.said.delete(k), 10000); } };
+  if (ra < 1000 && ra > 50) {
+    if (vs < -1200) nag("sink", "Sink rate");
+    const vref = state.vref ?? 0, ias = state.ias ?? 0;
+    if (vref > 80 && ias < vref - 5) nag("spdlo", "Speed");
+    if ((state.gsValid ?? 0) > 0.5 && Math.abs(state.gsDots ?? 0) > 1) nag("gsdev", "Glideslope");
+    if ((state.locValid ?? 0) > 0.5 && Math.abs(state.locDots ?? 0) > 1) nag("locdev", "Localizer");
+  }
+}
+
+// ---------- PM callouts and monitoring ----------
+const co = { phase: "idle", said: new Set(), lastGround: true, lastMcpAlt: 0 };
+const FLAP_LIMIT = { 1: 250, 2: 250, 5: 250, 10: 210, 15: 200, 25: 190, 30: 175, 40: 162 };
+setInterval(() => {
+  if (!state.connected || state.paused) return;
+  const g = state.onGround >= 1, ias = state.ias ?? 0, agl = (state.agl ?? 0) * 3.28084;
+  const once = (k, text) => { if (!co.said.has(k)) { co.said.add(k); say(text); } };
+  if (g && ias < 30) { co.said.clear(); co.phase = "ground"; }
+  if (co.phase === "ground" && g && ias >= 40 && (state.n1L ?? 0) > 70) co.phase = "takeoff";
+  if (co.phase === "takeoff") {
+    if (ias >= 40 && (state.n1L ?? 0) > 80 && (state.n1R ?? 0) > 80) once("thrust", "Thrust set");
+    if (ias >= 80) once("80", "Eighty knots");
+    if (state.v1 > 80 && ias >= state.v1) once("v1", "V one");
+    if (state.vr > 80 && ias >= state.vr) once("vr", "Rotate");
+    if (!g && (state.vs ?? 0) > 300 && agl > 30) { once("pr", "Positive rate"); co.phase = "airborne"; }
+  }
+  if (!g) {
+    // one thousand to go (climb or descent towards MCP altitude)
+    if (Math.round(state.mcpAlt) !== co.lastMcpAlt) { co.said.delete("1000"); co.lastMcpAlt = Math.round(state.mcpAlt); }
+    const diff = (state.mcpAlt ?? 0) - (state.alt ?? 0), vs = state.vs ?? 0;
+    if (Math.abs(diff) < 1100 && Math.abs(diff) > 900 && Math.sign(diff) === Math.sign(vs) && Math.abs(vs) > 500) once("1000", "One thousand to go");
+    // monitoring
+    const f = flapsNow();
+    if (f > 0 && ias > FLAP_LIMIT[f] + 5) { if (!co.said.has("flapspd")) { co.said.add("flapspd"); say("Flap overspeed"); setTimeout(() => co.said.delete("flapspd"), 15000); } }
+    if (agl < 1000 && agl > 200 && (state.vs ?? 0) < -300 && !(state.gearZibo > 0.9)) once("gear", "Gear not down");
+    if (agl < 1500 && agl > 300 && (state.vs ?? 0) < -300 && state.gearZibo > 0.9 && Math.round(state.autobrake) <= 1) once("ab", "Autobrake not set");
+    if (agl < 1500 && agl > 300 && (state.vs ?? 0) < -300 && state.gearZibo > 0.9 && !sbArmed()) once("sbarm", "Speedbrake not armed");
+    approachCallouts(once);
+  }
+  if (co.phase === "airborne" && g && !co.lastGround && ias > 60) { co.phase = "landing"; setTimeout(() => say((state.sbLever ?? 0) > 0.5 || (state.speedbrake ?? 0) > 0.5 ? "Speedbrakes up" : "Speedbrakes not up"), 1200); }
+  if (co.phase === "landing" && g && ias < 62) { once("60", "Sixty knots"); co.phase = "ground"; setTimeout(saveFlight, 60000); }
+  co.lastGround = g;
+}, 200);
+
+// ---------- SimBrief and METAR ----------
+let route = null;
+async function fetchSimbrief() {
+  if (!PILOT_ID) throw new Error("No SimBrief Pilot ID saved");
+  const j = await (await fetch(`https://www.simbrief.com/api/xml.fetcher.php?userid=${PILOT_ID}&json=1`)).json();
+  if (j.fetch?.status !== "Success") throw new Error(j.fetch?.status || "SimBrief error");
+  const orig = j.origin.icao_code, dest = j.destination.icao_code, name = orig + dest;
+  const plans = path.join(XP_DIR, "Output", "FMS plans");
+  const xpe = j.fms_downloads.xpe?.link;
+  if (xpe) fs.writeFileSync(path.join(plans, name + ".fms"), Buffer.from(await (await fetch(j.fms_downloads.directory + xpe)).arrayBuffer()));
+  fs.writeFileSync(path.join(plans, name + ".xml"), await (await fetch(`https://www.simbrief.com/api/xml.fetcher.php?userid=${PILOT_ID}`)).text());
+  // planned altitude and cumulative distance per fix, for the vertical profile
+  let cum = 0;
+  const fixes = [].concat(j.navlog?.fix || []).map((f) => ({ id: f.ident, lat: Number(f.pos_lat), lon: Number(f.pos_long), alt: Number(f.altitude_feet) || 0, nm: (cum += Number(f.distance) || 0) }));
+  route = { name, orig, dest, airac: j.params.airac, route: j.general.route, cruise: j.general.initial_altitude,
+    fuel: { ramp: j.fuel.plan_ramp, units: j.params.units }, zfw: j.weights.est_zfw, pax: j.weights.pax_count,
+    points: [{ id: orig, lat: Number(j.origin.pos_lat), lon: Number(j.origin.pos_long), alt: Number(j.origin.elevation) || 0, nm: 0 }, ...fixes.filter((x) => x.id !== dest), { id: dest, lat: Number(j.destination.pos_lat), lon: Number(j.destination.pos_long), alt: Number(j.destination.elevation) || 0, nm: cum }] };
+  log("simbrief", `${name} loaded: FMC RTE, CO ROUTE ${name}`);
+  return route;
+}
+async function metar(ids) {
+  const clean = String(ids).toUpperCase().split(/[,\s]+/).filter((x) => /^[A-Z0-9]{3,4}$/.test(x)).slice(0, 4).join(",");
+  if (!clean) return [];
+  const r = await fetch(`https://aviationweather.gov/api/data/metar?ids=${clean}&format=json&taf=true`);
+  const j = await r.json();
+  return j.map((x) => ({ id: x.icaoId, raw: x.rawOb, taf: x.rawTaf || "", altim: x.altim, wind: `${x.wdir}/${x.wspd}` }));
+}
+
+// ---------- HTTP ----------
+const PUB = path.join(__dirname, "public");
+const json = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
+const body = async (req) => { let b = ""; for await (const c of req) b += c; return JSON.parse(b || "{}"); };
+http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://x");
+    if (url.pathname === "/api/stream") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      const iv = setInterval(() => res.write(`data: ${JSON.stringify({ ...state, fps: state.framePeriod ? 1 / state.framePeriod : 0, flaps: flapsNow(),
+        autobrakeTxt: AUTOBRAKE[Math.round(state.autobrake ?? 1)], xpdrTxt: XPDR[Math.round(state.xpdrPos ?? 1)], cdu: cduText(), events: events.slice(-10) })}\n\n`), 250);
+      req.on("close", () => clearInterval(iv)); return;
+    }
+    if (url.pathname === "/api/cmd" && req.method === "POST") return json(res, 200, await runCommand((await body(req)).text));
+    if (url.pathname === "/api/cdu" && req.method === "POST") { const b = await body(req); if (b.type) await cduType(String(b.type).toUpperCase()); else cduKey(b.key); return json(res, 200, { ok: true }); }
+    if (url.pathname === "/api/mcp" && req.method === "POST") { const ok = mcpAction(await body(req)); return json(res, ok ? 200 : 400, { ok }); }
+    if (url.pathname === "/api/simbrief" && req.method === "POST") return json(res, 200, await fetchSimbrief());
+    if (url.pathname === "/api/route") return json(res, 200, route || {});
+    if (url.pathname === "/api/metar") return json(res, 200, await metar(url.searchParams.get("ids")));
+    if (url.pathname === "/api/checklist") return json(res, 200, evaluateChecklist(url.searchParams.get("name")) || {});
+    if (url.pathname === "/api/track.gpx") { res.writeHead(200, { "content-type": "application/gpx+xml", "content-disposition": `attachment; filename="${route ? route.orig + route.dest : "zibo-flight"}.gpx"` }); return res.end(trackGpx()); }
+    if (url.pathname === "/api/track") return json(res, 200, track.slice(Number(url.searchParams.get("from") || 0)).map((p, i) => p));
+    if (url.pathname === "/api/lists") return json(res, 200, { checklists: Object.keys(CHECKLISTS), flows: Object.keys(FLOWS) });
+    const f = path.join(PUB, url.pathname === "/" ? "index.html" : path.normalize(url.pathname).replace(/^([\\/])+/, ""));
+    if (!f.startsWith(PUB) || !fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "content-type": f.endsWith(".html") ? "text/html; charset=utf-8" : "application/octet-stream" });
+    fs.createReadStream(f).pipe(res);
+  } catch (e) { json(res, 500, { ok: false, text: e.message }); }
+}).listen(PORT, "0.0.0.0", () => console.log(`Copilot on http://localhost:${PORT}`));
