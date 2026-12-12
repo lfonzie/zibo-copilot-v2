@@ -276,7 +276,7 @@ L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_D
 // Flightradar-style altitude colours
 const ALT_STOPS = [[0,'#e7e035'],[5000,'#7ad151'],[12000,'#2fbbb0'],[20000,'#3b7bd4'],[30000,'#8a4fd6'],[40000,'#d64fb0']];
 function altColor(a) { for (let i = ALT_STOPS.length - 1; i >= 0; i--) if (a >= ALT_STOPS[i][0]) return ALT_STOPS[i][1]; return ALT_STOPS[0][1]; }
-const trackLayer = L.layerGroup().addTo(map); let trackPts = [];
+const trackLayer = L.layerGroup().addTo(map); let trackPts = [], trackId = 0, trackBase = 0;
 function addTrack(points) {
   for (const p of points) {
     const prev = trackPts[trackPts.length - 1];
@@ -284,7 +284,14 @@ function addTrack(points) {
     trackPts.push(p);
   }
 }
-async function pullTrack() { try { const pts = await fetch('/api/track?from=' + trackPts.length).then(r => r.json()); if (pts.length) addTrack(pts); } catch {} }
+// The server starts a new track (new id) for each flight: clear the map trail and the profile, then pull from zero.
+async function pullTrack() {
+  try {
+    let t = await fetch('/api/track?from=' + (trackBase + trackPts.length)).then(r => r.json());
+    if (t.id !== trackId) { trackId = t.id; trackPts = []; trackLayer.clearLayers(); trackBase = t.base; t = await fetch('/api/track?from=' + t.base).then(r => r.json()); }
+    if (t.points.length) addTrack(t.points);
+  } catch {}
+}
 pullTrack(); setInterval(pullTrack, 2000);
 let orig = null, dest = null, routeTotal = 0;
 const nm = (a, b) => { const R = 3440.1, t = Math.PI / 180, dLat = (b[0]-a[0])*t, dLon = (b[1]-a[1])*t; const h = Math.sin(dLat/2)**2 + Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.sin(dLon/2)**2; return 2*R*Math.asin(Math.sqrt(h)); };

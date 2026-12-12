@@ -331,8 +331,13 @@ function evaluateChecklist(name) {
   return { name, items: [...(MANUAL[name] || []).map((item) => ({ item, manual: true })), ...CHECKLISTS[name].map(([item, check]) => { try { return { item, ...check() }; } catch { return { item, ok: false, text: "No data" }; } })] };
 }
 
-// Flight track for the map (kept for the whole session; reset when a new flight starts on the ground).
-const track = [];
+// Flight track for the map. A new flight starts a new track (newFlight below): trackId changes so the app clears
+// its map, and trackBase counts points dropped from the front so the app's "from" index stays valid.
+const track = []; let trackId = 1, trackBase = 0, flightSaved = false, lastStart = 0;
+function newFlight(why) {
+  if (Date.now() - lastStart < 30000) return; // one reset per event (jump + engine start can come together)
+  lastStart = Date.now(); track.length = 0; trackBase = 0; trackId++; flightSaved = false; log("info", `New flight track (${why})`);
+}
 // GPX export (opens in Google Earth, Little Navmap, etc.). Altitude in metres as GPX requires; time from the PC clock.
 function trackGpx() {
   const name = route ? `${route.orig}-${route.dest}` : "Zibo flight";
@@ -345,14 +350,21 @@ function saveFlight() {
   const dir = path.join(__dirname, "voos"); fs.mkdirSync(dir, { recursive: true });
   const d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`;
   const file = path.join(dir, `${stamp}_${route ? route.orig + route.dest : "voo"}.gpx`);
-  fs.writeFileSync(file, trackGpx()); log("info", `Flight saved: ${path.basename(file)}`);
+  fs.writeFileSync(file, trackGpx()); flightSaved = true; log("info", `Flight saved: ${path.basename(file)}`);
 }
 setInterval(() => {
   if (!state.connected || state.paused || !(state.lat || state.lon)) return;
-  const last = track[track.length - 1];
+  let last = track[track.length - 1];
+  // New flight: the aircraft was moved (new airport/situation loaded: > ~10 km in one 2 s sample, impossible in flight),
+  // or, after the last flight was saved, engines start again (turnaround) or a takeoff roll begins.
+  const engines = (state.n1L ?? 0) > 15 || (state.n1R ?? 0) > 15;
+  if (last && Math.hypot(last[0] - state.lat, last[1] - state.lon) > 0.1) newFlight("aircraft moved");
+  else if (flightSaved && engines && !track.engines) newFlight("engine start");
+  else if (flightSaved && co.phase === "takeoff") newFlight("takeoff");
+  track.engines = engines; last = track[track.length - 1];
   if ((state.gs ?? 0) < 1 && last) return;
   if (!last || Math.hypot(last[0] - state.lat, last[1] - state.lon) > 0.0005) track.push([+state.lat.toFixed(5), +state.lon.toFixed(5), Math.round(state.alt ?? 0), Math.round(Date.now() / 1000)]);
-  if (track.length > 20000) track.splice(0, track.length - 20000);
+  if (track.length > 20000) { trackBase += track.length - 20000; track.splice(0, track.length - 20000); }
 }, 2000);
 
 // ---------- Flows (copilot acts) ----------
@@ -487,7 +499,10 @@ http.createServer(async (req, res) => {
     if (url.pathname === "/api/metar") return json(res, 200, await metar(url.searchParams.get("ids")));
     if (url.pathname === "/api/checklist") return json(res, 200, evaluateChecklist(url.searchParams.get("name")) || {});
     if (url.pathname === "/api/track.gpx") { res.writeHead(200, { "content-type": "application/gpx+xml", "content-disposition": `attachment; filename="${route ? route.orig + route.dest : "zibo-flight"}.gpx"` }); return res.end(trackGpx()); }
-    if (url.pathname === "/api/track") return json(res, 200, track.slice(Number(url.searchParams.get("from") || 0)).map((p, i) => p));
+    if (url.pathname === "/api/track") { // ?from = absolute point index the app already has; id changes on a new flight
+      const from = Math.max(0, Number(url.searchParams.get("from") || 0) - trackBase);
+      return json(res, 200, { id: trackId, base: trackBase, points: track.slice(from) });
+    }
     if (url.pathname === "/api/lists") return json(res, 200, { checklists: Object.keys(CHECKLISTS), flows: Object.keys(FLOWS) });
     const f = path.join(PUB, url.pathname === "/" ? "index.html" : path.normalize(url.pathname).replace(/^([\\/])+/, ""));
     if (!f.startsWith(PUB) || !fs.existsSync(f)) { res.writeHead(404); return res.end(); }
