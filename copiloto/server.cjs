@@ -35,7 +35,7 @@ const REFS = {
   apCwsA: "laminar/B738/autopilot/cws_a_status", apCwsB: "laminar/B738/autopilot/cws_b_status", apAt: "laminar/B738/autopilot/autothrottle_status1",
   apMaster: "laminar/B738/autopilot/master_capt_status", apAtArm: "laminar/B738/autopilot/autothrottle_arm_pos", apFd: "laminar/B738/autopilot/flight_director_pos",
   apDisc: "laminar/B738/autopilot/disconnect_pos", apBank: "laminar/B738/autopilot/bank_angle_pos", apCrs: "laminar/B738/autopilot/course_pilot",
-  mcpSpd: "laminar/B738/autopilot/mcp_speed_dial_kts_mach", mcpHdg: "laminar/B738/autopilot/mcp_hdg_dial", mcpAlt: "laminar/B738/autopilot/mcp_alt_dial",
+  mcpSpd: "sim/cockpit2/autopilot/airspeed_dial_kts_mach", mcpHdg: "laminar/B738/autopilot/mcp_hdg_dial", mcpAlt: "laminar/B738/autopilot/mcp_alt_dial",
   mcpVs: "sim/cockpit2/autopilot/vvi_dial_fpm", mcpVsShow: "laminar/B738/autopilot/ap_vvi_pos",
   // approach monitoring: radio altitude and captain HSI deviations (dots) with valid flags
   ra: "sim/cockpit2/gauges/indicators/radio_altimeter_height_ft_pilot",
@@ -48,7 +48,6 @@ const REFS = {
   flapHandle: "laminar/B738/flt_ctrls/flap_lever", gearHandle: "sim/cockpit2/controls/gear_handle_down",
   onGround: "sim/flightmodel/failures/onground_any",
   n1L: "sim/flightmodel/engine/ENGN_N1_[0]", n1R: "sim/flightmodel/engine/ENGN_N1_[1]",
-  mcpSpd: "sim/cockpit2/autopilot/airspeed_dial_kts_mach", mcpHdg: "laminar/B738/autopilot/mcp_hdg_dial", mcpAlt: "laminar/B738/autopilot/mcp_alt_dial",
   v1: "laminar/B738/FMS/v1_set", vr: "laminar/B738/FMS/vr_set", v2: "laminar/B738/FMS/v2_set", vref: "laminar/B738/FMS/vref",
   speedbrake: "sim/cockpit2/controls/speedbrake_ratio", speedbrakeArmed: "laminar/B738/annunciator/speedbrake_armed",
   parkBrake: "sim/cockpit2/controls/parking_brake_ratio",
@@ -132,6 +131,7 @@ async function flapsTo(detent) {
 }
 const NUMW = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, niner: 9, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, hundred: 100, thousand: 1000 };
 function numberFrom(t) {
+  if (/^\d[\d ]*$/.test(t.trim())) return Number(t.replace(/ /g, "")); // typed digit by digit: "7 7 0 0"
   const d = t.match(/\d[\d,.]*/); if (d) return Number(d[0].replace(/,/g, ""));
   const w = t.split(/\s+/).map((x) => NUMW[x]).filter((x) => x !== undefined); if (!w.length) return NaN;
   if (w.every((x) => x < 10)) return Number(w.join(""));
@@ -157,6 +157,9 @@ async function landingLights(on) {
   return landingOff();
 }
 const sbArmed = () => (state.sbLever ?? 0) > 0.05 && (state.sbLever ?? 0) < 0.13;
+// Waits until the sim shows the wanted state (polled every 100 ms), so readbacks say what really happened.
+async function until(ok, ms = 1500) { for (let i = 0; i < ms / 100; i++) { if (ok()) return true; await wait(100); } return ok(); }
+const near = (key, v, tol = 0.5) => () => Math.abs((state[key] ?? NaN) - v) <= tol;
 async function onOff(key, want, cmdOn, cmdOff) { cmd(want ? cmdOn : cmdOff); for (let i = 0; i < 8; i++) { await wait(150); if ((state[key] >= 1) === want) return true; } return false; }
 const ZIBO = [
   [/^landing lights? on/, () => landingLights(true), "Landing lights on"],
@@ -200,12 +203,12 @@ async function runCommand(raw, quiet = false) {
     return r(state.gearZibo <= 0.1 ? "Gear up" : "Gear not confirmed", state.gearZibo <= 0.1);
   }
   for (const [re, act, readback] of ZIBO) if (re.test(t)) { const ok = await act(); return r(ok ? readback : `${readback}, not confirmed`, ok); }
-  if ((m = t.match(/^(?:set )?speed (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 100 && n <= 340)) return r("Unable, speed", false); setRef(REFS.mcpSpd, n); return r(`Speed ${n} set`, true); }
-  if ((m = t.match(/^(?:set )?heading (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 360)) return r("Unable, heading", false); setRef(REFS.mcpHdg, n % 360); return r(`Heading ${String(n).padStart(3, "0")} set`, true); }
-  if ((m = t.match(/^(?:climb |descend )?(?:to )?(?:flight level|fl) (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 10 && n <= 410)) return r("Unable, flight level", false); setRef(REFS.mcpAlt, n * 100); return r(`Flight level ${n} set`, true); }
-  if ((m = t.match(/^(?:set )?altitude (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 41000)) return r("Unable, altitude", false); setRef(REFS.mcpAlt, Math.round(n / 100) * 100); return r(`Altitude ${n} set`, true); }
-  if (/^parking brake (set|on)/.test(t)) { setRef(REFS.parkBrake, 1); return r("Parking brake set", true); }
-  if (/^parking brake (release|off)/.test(t)) { setRef(REFS.parkBrake, 0); return r("Parking brake released", true); }
+  if ((m = t.match(/^(?:set )?speed (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 100 && n <= 340)) return r("Unable, speed", false); setRef(REFS.mcpSpd, n); const ok = await until(near("mcpSpd", n)); return r(ok ? `Speed ${n} set` : "Speed not confirmed", ok); }
+  if ((m = t.match(/^(?:set )?heading (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 360)) return r("Unable, heading", false); setRef(REFS.mcpHdg, n % 360); const ok = await until(() => Math.abs((((state.mcpHdg ?? NaN) - (n % 360)) % 360 + 540) % 360 - 180) <= 0.5); return r(ok ? `Heading ${String(n).padStart(3, "0")} set` : "Heading not confirmed", ok); }
+  if ((m = t.match(/^(?:climb |descend )?(?:to )?(?:flight level|fl) (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 10 && n <= 410)) return r("Unable, flight level", false); setRef(REFS.mcpAlt, n * 100); const ok = await until(near("mcpAlt", n * 100, 1)); return r(ok ? `Flight level ${n} set` : "Altitude not confirmed", ok); }
+  if ((m = t.match(/^(?:set )?altitude (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 41000)) return r("Unable, altitude", false); const a = Math.round(n / 100) * 100; setRef(REFS.mcpAlt, a); const ok = await until(near("mcpAlt", a, 1)); return r(ok ? `Altitude ${a} set` : "Altitude not confirmed", ok); }
+  if (/^parking brake (set|on)/.test(t)) { setRef(REFS.parkBrake, 1); const ok = await until(() => state.parkBrake > 0.5); return r(ok ? "Parking brake set" : "Parking brake not confirmed", ok); }
+  if (/^parking brake (release|off)/.test(t)) { setRef(REFS.parkBrake, 0); const ok = await until(() => state.parkBrake < 0.1); return r(ok ? "Parking brake released" : "Parking brake not confirmed", ok); }
   if ((m = t.match(/^auto ?brakes? (.+)$/))) {
     const w = m[1].replace(/one/, "1").replace(/two/, "2").replace(/three/, "3").replace(/maximum/, "max").toUpperCase().replace(/ /g, "");
     const i = AUTOBRAKE.indexOf(w); if (i < 0) return r("Unable, autobrake", false);
@@ -216,26 +219,30 @@ async function runCommand(raw, quiet = false) {
     const i = XPDR.indexOf(w); if (i < 0) return r("Unable, transponder", false);
     const ok = await stepTo("xpdrPos", i, "laminar/B738/knob/transponder_mode_up", "laminar/B738/knob/transponder_mode_dn"); return r(ok ? `Transponder ${XPDR[i]}` : "Transponder not confirmed", ok);
   }
-  if ((m = t.match(/^squawk (.+)$/))) { const n = numberFrom(m[1]); if (!/^[0-7]{4}$/.test(String(n).padStart(4, "0"))) return r("Unable, squawk", false); setRef(REFS.squawk, n); return r(`Squawk ${String(n).padStart(4, "0")}`, true); }
+  if ((m = t.match(/^squawk (.+)$/))) { const n = numberFrom(m[1]); if (!/^[0-7]{4}$/.test(String(n).padStart(4, "0"))) return r("Unable, squawk", false); setRef(REFS.squawk, n); const ok = await until(near("squawk", n)); return r(ok ? `Squawk ${String(n).padStart(4, "0")}` : "Squawk not confirmed", ok); }
   if ((m = t.match(/^seat ?belts?( signs?)? (on|off|auto)/))) {
     const i = SEAT.indexOf(m[2].toUpperCase()); const ok = await stepTo("seatbelt", i, "laminar/B738/toggle_switch/seatbelt_sign_dn", "laminar/B738/toggle_switch/seatbelt_sign_up"); return r(ok ? `Seatbelts ${SEAT[i].toLowerCase()}` : "Seatbelts not confirmed", ok);
   }
   if (/^(arm )?speed ?brakes? arm/.test(t) || /^arm (the )?speed ?brakes?/.test(t)) { setRef(REFS.sbLever, 0.0889); await wait(400); return r(sbArmed() ? "Speedbrake armed" : "Speedbrake not confirmed", sbArmed()); }
   if (/^speed ?brakes? (down|stow|retract)/.test(t)) { setRef(REFS.sbLever, 0); await wait(400); return r((state.sbLever ?? 1) < 0.02 ? "Speedbrake down" : "Speedbrake not confirmed", (state.sbLever ?? 1) < 0.02); }
   if (/^(altimeters? |set )?(standard|std|two nine nine two standard)$/.test(t) || /^altimeters? standard/.test(t)) {
-    if (!(state.baroStd >= 1)) { cmd("laminar/B738/EFIS_control/capt/push_button/std_press"); cmd("laminar/B738/EFIS_control/fo/push_button/std_press"); } return r("Standard set", true);
+    if (!(state.baroStd >= 1)) { cmd("laminar/B738/EFIS_control/capt/push_button/std_press"); cmd("laminar/B738/EFIS_control/fo/push_button/std_press"); }
+    const ok = await until(() => state.baroStd >= 1); return r(ok ? "Standard set" : "Standard not confirmed", ok);
   }
   if ((m = t.match(/^(?:set )?(?:altimeters?|qnh|baro) (.+)$/))) {
     let n = numberFrom(m[1]); if (!(n > 0)) return r("Unable, altimeter", false);
-    const inhg = n >= 900 ? n / 33.8639 : n >= 2800 ? n / 100 : n; if (inhg < 27 || inhg > 32) return r("Unable, altimeter", false);
+    const hpa = n >= 900 && n < 2700, inhg = n >= 2700 ? n / 100 : hpa ? n / 33.8639 : n; // 2992 = inHg, 1013 = hPa if (inhg < 27 || inhg > 32) return r("Unable, altimeter", false);
     if (state.baroStd >= 1) { cmd("laminar/B738/EFIS_control/capt/push_button/std_press"); cmd("laminar/B738/EFIS_control/fo/push_button/std_press"); await wait(300); }
     setRef(REFS.baro, inhg); setRef("laminar/B738/EFIS/baro_sel_in_hg_copilot", inhg);
-    return r(n >= 900 ? `QNH ${n} set` : `Altimeter ${inhg.toFixed(2)} set`, true);
+    const ok = await until(() => !(state.baroStd >= 1) && Math.abs((state.baro ?? 0) - inhg) < 0.01);
+    return r(!ok ? "Altimeter not confirmed" : hpa ? `QNH ${n} set` : `Altimeter ${inhg.toFixed(2)} set`, ok);
   }
-  if ((m = t.match(/^(?:set )?(?:minimums|minima|decision height|da) (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 9000)) return r("Unable, minimums", false); setRef(REFS.dh, n); return r(`Minimums ${n} set`, true); }
+  if ((m = t.match(/^(?:set )?(?:minimums|minima|decision height|da) (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 9000)) return r("Unable, minimums", false); setRef(REFS.dh, n); const ok = await until(near("dh", n)); return r(ok ? `Minimums ${n} set` : "Minimums not confirmed", ok); }
   if (/^(start (the )?apu|apu start)/.test(t)) {
-    cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn"); await wait(400); cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn");
-    return r("APU starting", true);
+    // APU switch (Zibo): 0 OFF, 1 ON, 2 START, spring-loaded back to ON. Two clicks down go OFF > ON > START.
+    if (!(state.apu >= 1)) { cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn"); await until(() => state.apu >= 1, 800); }
+    cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn");
+    const ok = await until(() => state.apu >= 1); return r(ok ? "APU starting" : "APU start not confirmed", ok);
   }
   if ((m = t.match(/^(?:fmc|cdu) (?:type )?(.+)$/))) { await cduType(m[1].toUpperCase().replace(/ /g, "")); return r("Typed", true); }
   for (const [re, c, readback] of SIMPLE) if (re.test(t)) { cmd(c); return r(readback, true); }
