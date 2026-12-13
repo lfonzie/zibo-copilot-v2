@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/server.cjs",
     "test": "node --test",
-    "check": "node --check src/server.cjs && node --check src/config.cjs && node --check src/compat.cjs && node --check src/voice.cjs && node --check tools/xpudp.cjs"
+    "check": "node --check src/server.cjs && node --check src/config.cjs && node --check src/compat.cjs && node --check src/voice.cjs && node --check tools/xpudp.cjs && node --check src/lib/acesso.cjs && node --check src/lib/altimetro.cjs && node --check src/lib/configuracao.cjs && node --check src/lib/fila.cjs && node --check src/lib/fma.cjs && node --check src/lib/frases.cjs"
   },
   "keywords": ["x-plane", "x-plane-11", "x-plane-12", "zibo", "737", "copilot", "flight-simulator"]
 }

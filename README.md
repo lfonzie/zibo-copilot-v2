@@ -53,7 +53,13 @@ For the CDU mirror, copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<
 | `simbrief.pilotId` | empty | Your SimBrief Pilot ID (Account > Pilot ID) |
 | `voice.backend` | `auto` | `windows`, `macos`, `linux` (espeak-ng), `browser`, or `none` |
 
-Environment variables override the file: `ZC_HTTP_PORT`, `ZC_BIND`, `ZC_XP_HOST`, `ZC_XP_PORT`, `ZC_XP_DIR`, `ZC_SIMBRIEF_ID`, `ZC_VOICE`.
+| `accessFile` | `access-code.txt` | Pairing code for phones and tablets, created on first start (not in git) |
+
+Environment variables override the file: `ZC_HTTP_PORT`, `ZC_BIND`, `ZC_XP_HOST`, `ZC_XP_PORT`, `ZC_XP_DIR`, `ZC_SIMBRIEF_ID`, `ZC_VOICE`, `ZC_ACCESS_FILE`.
+
+## Phone or tablet
+
+With `bindAddress` set to `0.0.0.0`, the server window prints a pairing link (`http://<PC address>:8790/pair?code=...`). Open it once on each phone or tablet; after that the app opens normally on that device. A device that was not paired sees only a "not paired" message and cannot send commands. To unpair every device, delete `access-code.txt` and restart the server.
 
 ## Voice
 

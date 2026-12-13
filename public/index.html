@@ -22,6 +22,7 @@
   .fma div:first-child { border-left:0; }
   .fma small { font-size:10px; color:var(--dim); }
   .fma b { font:700 15px/1.2 var(--num); color:var(--green); letter-spacing:.02em; }
+  .fma i { font:600 11px/1.2 var(--num); font-style:normal; color:#e8eef2; letter-spacing:.02em; min-height:13px; } /* armed modes: white, as on the PFD */
   .fma b.off { color:#3c4954; } .fma b.cmd { color:var(--green); padding:0 4px; border:1.5px solid var(--green); border-radius:2px; align-self:flex-start; }
   .data { display:flex; flex:1; overflow-x:auto; scrollbar-width:none; }
   .data::-webkit-scrollbar { display:none; }
@@ -163,8 +164,8 @@
   <div class="strip">
     <div class="fma" aria-label="Flight mode annunciator">
       <div><small>Thrust</small><b id="fmaAt" class="off">----</b></div>
-      <div><small>Roll</small><b id="fmaRoll" class="off">----</b></div>
-      <div><small>Pitch</small><b id="fmaPitch" class="off">----</b></div>
+      <div><small>Roll</small><b id="fmaRoll" class="off">----</b><i id="fmaRollArm"></i></div>
+      <div><small>Pitch</small><b id="fmaPitch" class="off">----</b><i id="fmaPitchArm"></i></div>
       <div><small>Autopilot</small><b id="fmaAp" class="off">----</b></div>
     </div>
     <div class="data">
@@ -250,6 +251,13 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const post = (url, data) => fetch(url, { method: 'POST', body: JSON.stringify(data || {}) }).then(r => r.json());
+// A phone that was never paired gets 401: say how to pair instead of showing an empty app
+fetch('/api/lists').then(r => { if (r.status === 401) {
+  const d = document.createElement('div'); d.setAttribute('role', 'alert');
+  d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0d1217;color:#e8eef2;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font:16px/1.5 system-ui';
+  d.textContent = 'This device is not paired with the copilot. On the PC, open the copilot window and use the phone pairing link shown there, then open it on this device.';
+  document.body.appendChild(d);
+} }).catch(() => {});
 const send = (text) => post('/api/cmd', { text });
 
 // tabs
@@ -302,10 +310,17 @@ let routeLine = null, routeMarks = null, follow = true;
 const setFollow = (v) => { follow = v; $('follow').classList.toggle('on', v); };
 map.on('dragstart', () => setFollow(false)); $('follow').onclick = () => setFollow(!follow);
 
-// FMA: derived from the Zibo MCP mode lights (the same lights the crew sees)
+// FMA: from the Zibo PFD mode datarefs (active in green, armed in white below); MCP lights as fallback
 function renderFma(s) {
   const on = (k) => (s[k] || 0) > 0.5;
   const put = (id, txt, cls) => { const el = $(id); el.textContent = txt; el.className = cls || (txt === '----' ? 'off' : ''); };
+  const f = s.fma;
+  if (f) {
+    put('fmaAt', f.thrust || '----'); put('fmaRoll', f.roll || '----'); put('fmaPitch', f.pitch || '----');
+    $('fmaRollArm').textContent = f.rollArm; $('fmaPitchArm').textContent = f.pitchArm;
+    put('fmaAp', f.ap || '----', f.ap === 'CMD' ? 'cmd' : ''); return;
+  }
+  $('fmaRollArm').textContent = ''; $('fmaPitchArm').textContent = '';
   put('fmaAt', on('apN1') ? 'N1' : on('apSpeed') ? 'MCP SPD' : on('apVnav') ? 'FMC SPD' : on('apAtArm') ? 'ARM' : '----');
   put('fmaRoll', on('apLnav') ? 'LNAV' : on('apVorLoc') || on('apApp') ? 'VOR/LOC' : on('apHdgSel') ? 'HDG SEL' : '----');
   put('fmaPitch', on('apVnav') ? 'VNAV' : on('apLvlChg') ? 'MCP SPD' : on('apAltHld') ? 'ALT HOLD' : on('apVs') ? 'V/S' : on('apApp') ? 'G/S' : '----');
@@ -421,7 +436,10 @@ es.onmessage = (e) => {
   if (!s.connected) return;
   $('ias').textContent = fmt(s.ias); $('gs').textContent = fmt(s.gs * 1.94384); $('alt').textContent = fmt(s.alt); $('vs').textContent = fmt(s.vs);
   $('hdg').textContent = String(Math.round(s.hdg ?? 0) % 360).padStart(3, '0');
-  $('cfg').textContent = `${s.flaps === 0 ? 'UP' : s.flaps} / ${s.gearHandle >= 1 ? 'DN' : 'UP'}`;
+  // flaps and gear from the real surfaces and legs; "moving" while they travel
+  const fr = s.flapsReal, flapTxt = fr && (fr.inTransit || fr.detent !== s.flaps) ? `${s.flaps === 0 ? 'UP' : s.flaps} moving` : (s.flaps === 0 ? 'UP' : s.flaps);
+  const gearTxt = { down: 'DN', up: 'UP', transit: 'moving' }[s.gear] || (s.gearHandle >= 1 ? 'DN' : 'UP');
+  $('cfg').textContent = `${flapTxt} / ${gearTxt}`;
   $('n1').textContent = `${fmt(s.n1L)} ${fmt(s.n1R)}`;
   $('mcp').textContent = `${fmt(s.mcpSpd)} ${String(Math.round(s.mcpHdg ?? 0)).padStart(3,'0')} ${fmt(s.mcpAlt)}`;
   $('vsp').textContent = s.v1 > 0 ? `${fmt(s.v1)} ${fmt(s.vr)} ${fmt(s.v2)}` : '--';

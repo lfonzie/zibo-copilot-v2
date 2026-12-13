@@ -4,3 +4,4 @@ flights/
 *.bak*
 .DS_Store
 Thumbs.db
+access-code.txt

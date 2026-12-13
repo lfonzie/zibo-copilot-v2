@@ -39,6 +39,15 @@ Keys under `datarefs` are the names in `BASE_REFS` in `src/server.cjs`. Only lis
 | SimBrief into FMC | verified | to verify |
 | US nav data tools (`tools/xp11-navdata`) | XP11 only | not needed (XP12 accepts current cycles) |
 
+## Datarefs to check first in X-Plane 12
+
+A missing dataref reads 0, so the app trusts these only after it has seen them non-zero once, and uses the levers or
+the MCP lights until then. Still, check that they move in X-Plane 12 with the Zibo:
+
+- `laminar/B738/autopilot/pfd_spd_mode`, `pfd_hdg_mode`, `pfd_alt_mode`, `pfd_hdg_mode_arm`, `pfd_alt_mode_arm` (FMA strip)
+- `sim/aircraft/parts/acf_gear_deploy[0]` to `[2]` (gear down / in transit)
+- `sim/flightmodel2/wing/flap1_deg[0]` (flaps in transit)
+
 ## How to verify a dataref in the sim
 
 With X-Plane running and the Zibo loaded:

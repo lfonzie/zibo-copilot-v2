@@ -23,7 +23,8 @@ $fixed = @(
   'autobrake RTO','autobrake off','autobrake one','autobrake two','autobrake three','autobrake max',
   'transponder standby','transponder TA only','transponder TA RA','transponder T A R A','TCAS TA RA',
   'seatbelts on','seatbelts off','seatbelts auto','altimeter standard','set standard','start APU',
-  'parking brake set','parking brake release'
+  'parking brake set','parking brake release',
+  'cancel','stop','disregard'
 )
 foreach ($n in 'before start','before takeoff','approach','landing','shutdown') { $fixed += "$n checklist" }
 foreach ($n in 'before start','before taxi','before takeoff','after takeoff','approach','after landing','shutdown') { $fixed += "$n flow" }
@@ -75,6 +76,8 @@ while ($true) {
     $texto = $r.Text -replace '^copilot\s+', ''
     if ($r.Confidence -lt $MinConfidence) { Write-Host ("ignored ({0:N2}): {1}" -f $r.Confidence, $texto); continue }
     Write-Host ("heard ({0:N2}): {1}" -f $r.Confidence, $texto)
-    try { Invoke-RestMethod "$Server/api/cmd" -Method Post -Body (@{ text = $texto } | ConvertTo-Json) -TimeoutSec 30 | Out-Null } catch { Write-Host "server error: $($_.Exception.Message)" }
+    # Sent without waiting for the answer: while a flow or checklist runs the listener must still hear "cancel".
+    # The server reads back out loud; a WebClient per phrase because one WebClient takes one request at a time.
+    try { $wc = New-Object System.Net.WebClient; $wc.Headers['Content-Type'] = 'application/json'; $wc.UploadStringAsync([uri]"$Server/api/cmd", 'POST', (@{ text = $texto } | ConvertTo-Json)) } catch { Write-Host "server error: $($_.Exception.Message)" }
   }
 }
