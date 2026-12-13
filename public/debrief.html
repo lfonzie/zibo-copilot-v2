@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Flight Debrief</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=B612+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  /* Same tokens as the copilot app: white = actual (flown), magenta = planned / target, green = within limits, amber = caution, red = exceedance */
+  :root { --bg:#161c23; --panel:#1f272f; --raised:#283139; --line:#33404c; --text:#e9edf1; --dim:#8b97a3;
+          --cyan:#4fd6f0; --mag:#ff5fd2; --green:#45e07a; --amber:#ffb21e; --red:#ff5c5c;
+          --ui:"B612","Segoe UI",system-ui,sans-serif; --num:"B612 Mono",Consolas,monospace; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 var(--ui); }
+  a { color:var(--cyan); }
+  .wrap { display:grid; grid-template-columns:260px minmax(0,1fr); min-height:100vh; }
+  nav { background:var(--panel); border-right:1px solid var(--line); padding:14px 0; }
+  nav h1 { font-size:13px; color:var(--dim); font-weight:400; margin:0 16px 10px; }
+  nav button { display:grid; grid-template-columns:1fr auto; width:100%; text-align:left; background:none; color:var(--text); border:0; border-left:3px solid transparent;
+    padding:8px 16px; font:14px var(--ui); cursor:pointer; }
+  nav button:hover, nav button:focus-visible { background:var(--raised); outline:none; }
+  nav button.on { border-left-color:var(--cyan); background:var(--raised); }
+  nav small { grid-column:1 / -1; color:var(--dim); font:12px var(--num); }
+  nav b { font:700 14px var(--num); }
+  main { padding:20px 28px 40px; max-width:1100px; }
+  .head { display:flex; align-items:baseline; gap:18px; flex-wrap:wrap; border-bottom:1px solid var(--line); padding-bottom:12px; }
+  .route { font:700 30px/1 var(--num); letter-spacing:.04em; }
+  .when { color:var(--dim); }
+  .grade { margin-left:auto; text-align:right; }
+  .grade b { font:700 40px/1 var(--num); }
+  .grade small { display:block; color:var(--dim); font-size:12px; }
+  h2 { font-size:13px; font-weight:400; color:var(--dim); margin:24px 0 8px; }
+  .areas { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); }
+  .areas div { background:var(--panel); padding:10px 12px; }
+  .areas span { display:block; font-size:12px; color:var(--dim); }
+  .areas b { font:700 22px var(--num); }
+  .bar { height:4px; background:var(--raised); margin-top:6px; } .bar i { display:block; height:100%; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td, th { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { color:var(--dim); font-weight:400; width:40%; }
+  td.n { font-variant-numeric:tabular-nums; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
+  .ok { color:var(--green); } .warn { color:var(--amber); } .bad { color:var(--red); }
+  svg { width:100%; height:auto; background:var(--panel); border:1px solid var(--line); display:block; }
+  svg text { fill:var(--dim); font:11px var(--num); }
+  .legend { font-size:12px; color:var(--dim); margin-top:4px; } .legend i { display:inline-block; width:14px; height:3px; vertical-align:middle; margin:0 4px 0 10px; }
+  .events { max-height:260px; overflow:auto; font:13px var(--num); background:var(--panel); border:1px solid var(--line); padding:8px 10px; }
+  .events div { padding:2px 0; } .events span { color:var(--dim); margin-right:10px; }
+  .empty { color:var(--dim); padding:40px 0; }
+  .note { color:var(--dim); font-size:13px; }
+  @media (max-width: 760px) {
+    .wrap { grid-template-columns:1fr; } nav { border-right:0; border-bottom:1px solid var(--line); display:flex; overflow-x:auto; padding:6px; }
+    nav h1 { display:none; } nav button { width:auto; min-width:140px; border-left:0; border-bottom:3px solid transparent; } nav button.on { border-bottom-color:var(--cyan); }
+    main { padding:16px; } .cols { grid-template-columns:1fr; } .route { font-size:24px; } .grade b { font-size:32px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav aria-label="Flights"><h1>Logbook · <a href="/">back to the copilot</a></h1><div id="list"></div></nav>
+  <main id="main"><div class="empty">No flights yet. A flight is logged from pushback or taxi to shutdown.</div></main>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtT = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
+const fmtD = (ms) => ms ? new Date(ms).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+const mins = (m) => m == null ? '--' : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
+const sgn = (v) => (v > 0 ? '+' : '') + v;
+const cls = (v) => v == null ? '' : v >= 85 ? 'ok' : v >= 65 ? 'warn' : 'bad';
+const color = (v) => v >= 85 ? 'var(--green)' : v >= 65 ? 'var(--amber)' : 'var(--red)';
+const NAMES = { procedures: 'Procedures', approach: 'Approach stability', speed: 'Speed control', configuration: 'Configuration', touchdown: 'Touchdown' };
+
+async function loadList(select) {
+  const flights = await fetch('/api/flights').then((r) => r.json());
+  $('list').innerHTML = flights.map((f) => `<button data-id="${f.id}"><span>${esc(f.orig || '----')} → ${esc(f.dest || '----')}</span><b class="${cls(f.grade)}">${f.grade ?? (f.ended ? '--' : 'live')}</b><small>${fmtD(f.started)} ${fmtT(f.block_out || f.started)}</small></button>`).join('');
+  $('list').querySelectorAll('button').forEach((b) => b.onclick = () => show(Number(b.dataset.id)));
+  const id = select || Number(location.hash.slice(1)) || flights[0]?.id;
+  if (id) show(id);
+}
+
+// distance along the track in nm, for the vertical profile
+function along(samples) {
+  let d = 0; return samples.map((s, i) => {
+    if (i && s.lat != null && samples[i - 1].lat != null) { const a = samples[i - 1], r = Math.PI / 180;
+      d += 3440 * Math.acos(Math.min(1, Math.sin(a.lat * r) * Math.sin(s.lat * r) + Math.cos(a.lat * r) * Math.cos(s.lat * r) * Math.cos((s.lon - a.lon) * r))); }
+    return [d, s.alt ?? 0];
+  });
+}
+function profileSvg(flown, plan) {
+  const W = 900, H = 260, P = 34;
+  const all = [...flown, ...(plan || [])]; if (all.length < 2) return '<div class="note">Not enough samples for a profile.</div>';
+  const maxX = Math.max(...all.map((p) => p[0]), 1), maxY = Math.max(...all.map((p) => p[1]), 1000) * 1.08;
+  const x = (v) => P + (v / maxX) * (W - 2 * P), y = (v) => H - P + 6 - (v / maxY) * (H - 2 * P);
+  const path = (pts) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => `<line x1="${P}" x2="${W - P}" y1="${y(maxY * f / 1.08)}" y2="${y(maxY * f / 1.08)}" stroke="#2a3540"/><text x="2" y="${y(maxY * f / 1.08) + 4}">${Math.round(maxY * f / 1.08 / 100)}</text>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Vertical profile, planned and flown">${ticks}
+    ${plan ? `<path d="${path(plan)}" fill="none" stroke="var(--mag)" stroke-width="2" stroke-dasharray="6 4"/>` : ''}
+    <path d="${path(flown)}" fill="none" stroke="var(--text)" stroke-width="2"/>
+    <text x="${W - P}" y="${H - 6}" text-anchor="end">${Math.round(maxX)} nm</text><text x="2" y="12">FL</text></svg>
+    <div class="legend"><i style="background:var(--text)"></i>Flown${plan ? '<i style="background:var(--mag)"></i>Planned (SimBrief)' : ''}</div>`;
+}
+function approachSvg(samples, vref) {
+  const fa = samples.filter((s) => s.agl != null && s.agl <= 2000 && s.agl > 0 && (s.phase === 'approach' || s.phase === 'landing'));
+  if (fa.length < 3 || !(vref > 80)) return '<div class="note">No approach speed data (VREF not set or no final approach recorded).</div>';
+  const W = 900, H = 200, P = 34, minV = vref - 15, maxV = vref + 35;
+  const x = (agl) => P + (1 - agl / 2000) * (W - 2 * P), y = (v) => H - P - ((Math.max(minV, Math.min(maxV, v)) - minV) / (maxV - minV)) * (H - 2 * P);
+  const band = `<rect x="${P}" width="${W - 2 * P}" y="${y(vref + 20)}" height="${y(vref - 5) - y(vref + 20)}" fill="rgba(69,224,122,.10)"/>`;
+  const line = fa.map((s, i) => `${i ? 'L' : 'M'}${x(s.agl).toFixed(1)},${y(s.ias).toFixed(1)}`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Airspeed on final approach against the stable band">${band}
+    <line x1="${P}" x2="${W - P}" y1="${y(vref)}" y2="${y(vref)}" stroke="var(--mag)" stroke-dasharray="4 4"/><text x="2" y="${y(vref) + 4}">VREF</text>
+    <line x1="${x(1000)}" x2="${x(1000)}" y1="${P / 2}" y2="${H - P}" stroke="#2a3540"/><text x="${x(1000) + 4}" y="${P / 2 + 8}">1000 ft</text>
+    <line x1="${x(500)}" x2="${x(500)}" y1="${P / 2}" y2="${H - P}" stroke="#2a3540"/><text x="${x(500) + 4}" y="${P / 2 + 8}">500 ft</text>
+    <path d="${line}" fill="none" stroke="var(--text)" stroke-width="2"/><text x="${W - P}" y="${H - 6}" text-anchor="end">touchdown</text></svg>
+    <div class="legend"><i style="background:rgba(69,224,122,.5)"></i>Stable band VREF−5 to VREF+20<i style="background:var(--mag)"></i>VREF ${vref}</div>`;
+}
+
+async function show(id) {
+  location.hash = id;
+  document.querySelectorAll('#list button').forEach((b) => b.classList.toggle('on', Number(b.dataset.id) === id));
+  const r = await fetch('/api/flights/' + id).then((x) => x.json()); const f = r.flight, a = r.analysis, g = a.grade;
+  const vref = Number(r.events.filter((e) => e.kind === 'vref').pop()?.text) || a.speed?.vref || 0;
+  const yesno = (v) => v == null ? '<span class="note">no data</span>' : v ? '<span class="ok">Yes</span>' : '<span class="bad">No</span>';
+  const td = a.touchdown, tdCls = !td ? '' : Math.abs(td.fpm) > 600 || td.g > 1.8 ? 'bad' : Math.abs(td.fpm) > 360 ? 'warn' : 'ok';
+  const fuel = a.fuel;
+  $('main').innerHTML = `
+    <div class="head"><div class="route">${esc(f.orig || '----')} → ${esc(f.dest || '----')}</div>
+      <div class="when">${fmtD(f.started)} · block ${fmtT(f.block_out)}–${fmtT(f.block_in)}${f.route ? `<br><span class="note">${esc(f.route)}</span>` : ''}</div>
+      <div class="grade">${g ? `<b class="${cls(g.overall)}">${g.overall}</b><small>overall, out of 100</small>` : `<b>--</b><small>${f.ended ? 'not enough data' : 'flight in progress'}</small>`}</div></div>
+    ${g ? `<h2>How the flight went</h2><div class="areas">${Object.entries(g.areas).map(([k, v]) => `<div><span>${NAMES[k]}</span><b class="${cls(v)}">${v}</b><div class="bar"><i style="width:${v}%;background:${color(v)}"></i></div></div>`).join('')}</div>
+      ${g.goAroundNote ? `<p class="note">${a.goArounds} go-around${a.goArounds > 1 ? 's' : ''}. ${esc(g.goAroundNote)}</p>` : ''}` : ''}
+    <div class="cols">
+      <div><h2>Times</h2><table>
+        <tr><th>Block out / in</th><td class="n">${fmtT(f.block_out)} / ${fmtT(f.block_in)}</td></tr>
+        <tr><th>Takeoff / landing</th><td class="n">${fmtT(f.takeoff)} / ${fmtT(f.landing)}</td></tr>
+        <tr><th>Block time</th><td class="n">${mins(a.times?.block)}</td></tr><tr><th>Flight time</th><td class="n">${mins(a.times?.air)}</td></tr></table>
+      <h2>Fuel (kg)</h2><table>
+        <tr><th>Trip burn, flown / planned</th><td class="n">${fuel?.trip ?? '--'} / ${fuel?.planTrip ?? '--'}${fuel?.tripDiff != null ? ` <span class="${Math.abs(fuel.tripDiff) > 300 ? 'warn' : 'ok'}">(${fuel.tripDiff > 0 ? '+' : ''}${fuel.tripDiff})</span>` : ''}</td></tr>
+        <tr><th>Block burn</th><td class="n">${fuel?.block ?? '--'}</td></tr>
+        <tr><th>At landing, actual / planned</th><td class="n">${fuel?.landing ?? '--'} / ${fuel?.planLanding ?? '--'}</td></tr></table></div>
+      <div><h2>Approach and landing</h2><table>
+        <tr><th>Stable at 1000 ft</th><td>${yesno(a.approach?.stableAt1000)}</td></tr>
+        <tr><th>Stable at 500 ft</th><td>${yesno(a.approach?.stableAt500)}${a.approach?.problemsAt500?.length ? ` <span class="note">${esc(a.approach.problemsAt500.join(', '))}</span>` : ''}</td></tr>
+        <tr><th>Time unstable below 1000 ft</th><td class="n">${a.approach ? a.approach.unstablePct + ' %' : '--'}</td></tr>
+        <tr><th>Speed vs VREF (max above / below)</th><td class="n">${a.speed ? `${sgn(a.speed.maxAbove)} / ${sgn(a.speed.maxBelow)} kt` : '--'}</td></tr>
+        <tr><th>Touchdown rate, G</th><td class="n ${tdCls}">${td ? `${td.fpm} fpm, ${td.g} G` : '--'}</td></tr>
+        <tr><th>Go-arounds</th><td class="n">${a.goArounds}</td></tr></table>
+      <h2>Procedures</h2><table>
+        <tr><th>Checklists completed</th><td>${a.procedures.complete.length} of 8</td></tr>
+        <tr><th>Run with items open</th><td>${esc(a.procedures.done.filter((n) => !a.procedures.complete.includes(n)).join(', ') || 'none')}</td></tr>
+        <tr><th>Not run</th><td>${esc(a.procedures.missing.join(', ') || 'none')}</td></tr>
+        <tr><th>Flap overspeeds</th><td class="n ${a.config.flapOverspeeds ? 'bad' : 'ok'}">${a.config.flapOverspeeds}</td></tr>
+        <tr><th>Configuration warnings</th><td>${esc(a.config.warnings.join(', ') || 'none')}</td></tr></table></div>
+    </div>
+    <h2>Vertical profile</h2>${profileSvg(along(r.samples), f.plan_profile ? f.plan_profile.map((p) => [p.nm, p.alt]) : null)}
+    <h2>Final approach speed</h2>${approachSvg(r.samples, vref)}
+    <h2>Events</h2><div class="events">${r.events.filter((e) => e.kind !== 'vref').map((e) => `<div><span>${fmtT(e.t)}</span>${esc(e.kind === 'phase' ? 'Phase: ' + e.text.replace('_', ' ') : e.kind === 'checklist' ? `Checklist ${e.text}: ${e.data?.ok ? 'complete' : 'open ' + (e.data?.open || []).join(', ')}` : e.kind === 'touchdown' ? `Touchdown ${e.data?.fpm} fpm, ${Number(e.data?.g).toFixed(2)} G` : e.text)}</div>`).join('') || '<div class="note">No events.</div>'}</div>`;
+}
+loadList();
+</script>
+</body>
+</html>

@@ -10,7 +10,7 @@ const BARO = "laminar/B738/EFIS/baro_sel_in_hg_pilot", STD = "laminar/B738/EFIS/
 
 test("copilot server against a fake X-Plane", async (t) => {
   const sim = await startFakeXPlane({
-    values: { [BARO]: 29.92, [STD]: 1, "sim/flightmodel/failures/onground_any": 1, "sim/cockpit2/controls/parking_brake_ratio": 0 },
+    values: { [BARO]: 29.92, [STD]: 1, "sim/flightmodel/position/latitude": -23.43, "sim/flightmodel/position/longitude": -46.47, "sim/flightmodel/failures/onground_any": 1, "sim/cockpit2/controls/parking_brake_ratio": 0 },
     // the Zibo STD buttons toggle standard on both sides
     commands: {
       "laminar/B738/EFIS_control/capt/push_button/std_press": (v) => { v[STD] = v[STD] >= 1 ? 0 : 1; },
@@ -31,7 +31,7 @@ test("copilot server against a fake X-Plane", async (t) => {
   });
   const port = 18790 + Math.floor(Math.random() * 500);
   const accessFile = path.join(require("node:os").tmpdir(), `copilot-acesso-${process.pid}.txt`);
-  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_XP_DIR: require("node:os").tmpdir() }, stdio: "ignore" });
+  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_LOGBOOK_DIR: ":memory:", ZC_XP_DIR: require("node:os").tmpdir() }, stdio: "ignore" });
   t.after(() => { srv.kill(); sim.close(); require("node:fs").rmSync(accessFile, { force: true }); });
   const spoken = async () => { // the "say" events from one frame of the app stream
     const ac = new AbortController(), r = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ac.signal });
@@ -231,6 +231,16 @@ test("copilot server against a fake X-Plane", async (t) => {
     Object.assign(v, { "sim/flightmodel/failures/onground_any": 0 }); await wait(300);
     assert.deepStrictEqual(await cmd("irs off"), { ok: false, text: "Unable, IRS off in flight" });
     v["sim/flightmodel/failures/onground_any"] = 1;
+  });
+
+  await t.test("the flight log started with the taxi and the debrief API answers", async () => {
+    const list = await (await fetch(`http://127.0.0.1:${port}/api/flights`)).json();
+    assert.ok(list.length >= 1, "a flight was started by the takeoff test");
+    const rep = await (await fetch(`http://127.0.0.1:${port}/api/flights/${list[0].id}`)).json();
+    assert.ok(rep.events.some((e) => e.kind === "phase" && e.text === "takeoff"));
+    assert.ok(rep.events.some((e) => e.kind === "checklist" && e.text === "descent"));
+    assert.ok(rep.flight.block_out > 0);
+    assert.strictEqual((await fetch(`http://127.0.0.1:${port}/api/flights/99999`)).status, 404);
   });
 
   await t.test("no command goes out when the sim stops answering", async () => {

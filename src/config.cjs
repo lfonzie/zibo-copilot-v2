@@ -56,6 +56,7 @@ function fromEnv(env) {
   if (env.ZC_VOICE) o.voice = { backend: env.ZC_VOICE };
   if (env.ZC_ACCESS_FILE) o.accessFile = env.ZC_ACCESS_FILE;
   if (env.ZC_FO_CALLOUTS) o.foCallouts = env.ZC_FO_CALLOUTS;
+  if (env.ZC_FLIGHTS_DIR) o.flightsDir = env.ZC_FLIGHTS_DIR;
   return o;
 }
 

@@ -14,6 +14,7 @@ const { parseAltimeter, altimeterReadback } = require("./lib/altimetro.cjs");
 const { fma } = require("./lib/fma.cjs");
 const { gearState, flapsActual, createSeen } = require("./lib/configuracao.cjs");
 const { createQueue } = require("./lib/fila.cjs");
+const { Logbook } = require("./lib/debrief.cjs");
 const { buildChecklists, runChecklist: runChecklistItems, RESPONSE: CK_RESPONSE, REPEAT: CK_REPEAT, SKIP: CK_SKIP } = require("./lib/checklists.cjs");
 const { next: nextPhase, LABEL: PHASE_LABEL, SUGGEST: PHASE_SUGGEST } = require("./lib/fases.cjs");
 const acesso = require("./lib/acesso.cjs");
@@ -24,6 +25,8 @@ const XP = { host: CFG.xplane.host, port: CFG.xplane.port };
 const XP_DIR = CFG.xplane.dir;
 const PILOT_ID = String(CFG.simbrief.pilotId || "").trim();
 const voice = createVoice(CFG.voice);
+// Logbook in <flightsDir>/logbook; ZC_LOGBOOK_DIR=":memory:" keeps it in memory (tests)
+const logbook = new Logbook(process.env.ZC_LOGBOOK_DIR === ":memory:" ? null : process.env.ZC_LOGBOOK_DIR || path.join(CFG.flightsDir, "logbook"));
 let profile = { datarefs: {}, commands: {} }; let simMajor = null;
 // Pairing code for other devices (phone). Kept in a local file, not in git; delete the file to unpair everything.
 const ACCESS = acesso.loadOrCreateCode(CFG.accessFile);
@@ -92,6 +95,7 @@ const BASE_REFS = {
   // real gear legs and flap surface (the datarefs the Zibo reads; see lib/configuracao.cjs)
   gearDep0: "sim/aircraft/parts/acf_gear_deploy[0]", gearDep1: "sim/aircraft/parts/acf_gear_deploy[1]", gearDep2: "sim/aircraft/parts/acf_gear_deploy[2]",
   flapDeg: "sim/flightmodel2/wing/flap1_deg[0]",
+  gNormal: "sim/flightmodel/forces/g_nrml",
   // 0 = the Zibo first officer says 80 knots, V1, rotate and positive rate itself (B738.a_AXP_4_FMOD_logic.lua)
   ziboFoOff: "laminar/b738/fmodpack/disable_fo_callout",
   // Overhead positions for the 737NG checklists (manipulators and animation ranges of b738_cockpit.obj,
@@ -167,7 +171,10 @@ const cduText = () => Object.fromEntries(CDU_LINES.map((l, li) => [l, cduBytes[l
 // ---------- Speech ----------
 const events = [];
 function log(kind, text) { events.push({ t: Date.now(), kind, text }); if (events.length > 60) events.shift(); }
+// warnings and stability calls also go to the flight log for the debrief
+const WARNING = /overspeed|gear not down|speedbrakes? not|autobrake not set|not stabilized|sink rate|glideslope$|localizer$/i;
 function say(text) {
+  if (WARNING.test(text)) logbook.event("warning", text);
   voice.speak(text); log("say", text);
 }
 
@@ -449,6 +456,7 @@ async function runChecklist(nameRaw, token = { cancelled: false }, from = 0) {
   ck.long = "checklist";
   let res; try { res = await runChecklistItems(name, CHECKLISTS[name], io, from); } finally { ck.long = null; }
   ck.last = res.cancelled ? { name, at: res.at } : null;
+  if (!res.cancelled) logbook.event("checklist", name, { ok: res.ok, open: (res.results || []).filter((x) => !x.ok).map((x) => x.item) });
   if (res.cancelled && !token.timedOut) say(res.text); // after a timeout the pilot already heard "Timed out"
   return res;
 }
@@ -570,8 +578,29 @@ function phaseInput() {
     n1L: state.n1L, n1R: state.n1R, parkBrake: state.parkBrake, cruiseAlt: route ? Number(route.cruise) || 0 : 0,
     toga: f && !(state.onGround >= 1) && (f.thrust === "GA" || f.pitch === "TO/GA") ? 1 : 0 };
 }
+// ---------- Flight log for the debrief (src/lib/debrief.cjs, files in <flightsDir>/logbook) ----------
+const kgOf = (v) => (v == null || v === "" ? null : route?.fuel?.units === "lbs" ? Number(v) * 0.4536 : Number(v));
+const planOf = () => (route ? { orig: route.orig, dest: route.dest, route: route.route, airac: route.airac, cruise: Number(route.cruise) || null,
+  ramp: kgOf(route.fuel?.ramp), trip: kgOf(route.fuel?.trip), landing: kgOf(route.fuel?.landing), profile: route.points } : {});
+function flightLog(from, to) {
+  const fuel = state.fuel ?? null, now = Date.now();
+  if (!logbook.id && !["preflight", "shutdown"].includes(to)) { logbook.start(planOf()); log("info", "Flight log started"); }
+  if (!logbook.id) return;
+  logbook.event("phase", to, { from });
+  const f = logbook.current;
+  if ((to === "pushback" || to === "taxi_out") && f.block_out == null) logbook.set({ block_out: now, fuel_out: fuel });
+  if (to === "climb" && from === "takeoff" && f.takeoff == null) logbook.set({ takeoff: now, fuel_off: fuel });
+  if (to === "approach") logbook.event("vref", String(Math.round(state.vref ?? 0)));
+  if (to === "taxi_in") logbook.set({ landing: now, fuel_on: fuel });
+  if (to === "shutdown") {
+    logbook.set({ block_in: now, fuel_in: fuel });
+    const rep = logbook.finish(now, state.vref ?? 0);
+    if (rep?.analysis?.grade) { log("info", `Debrief ready: flight ${rep.id}, overall ${rep.analysis.grade.overall}`); say("Flight saved. Debrief ready."); }
+  }
+}
 function onPhase(from, to) {
   co.events.push({ t: Date.now(), from, to }); if (co.events.length > 200) co.events.shift();
+  try { flightLog(from, to); } catch (e) { log("info", `Flight log error: ${e.message}`); }
   log("phase", PHASE_LABEL[to]);
   if (to === "taxi_out" || to === "preflight" || to === "pushback" || to === "takeoff") co.said.clear();
   if (to === "go_around") { co.said.clear(); say("Go around"); }
@@ -581,8 +610,15 @@ setInterval(() => {
   if (!state.connected || state.paused) return;
   const g = state.onGround >= 1, ias = state.ias ?? 0, agl = (state.agl ?? 0) * 3.28084;
   const once = (k, text) => { if (!co.said.has(k)) { co.said.add(k); say(text); } };
+  // no position yet (X-Plane loading, or at the menu): no phase changes and nothing logged
+  if (!(state.lat || state.lon)) return;
   const p = nextPhase(co.phase, phaseInput(), co.mem);
   if (p !== co.phase) { const from = co.phase; co.phase = p; co.mem = {}; onPhase(from, p); }
+  if (logbook.id) try {
+    logbook.touchdown({ onGround: g, vs: state.vs, ias, g: state.gNormal });
+    logbook.sample({ lat: state.lat, lon: state.lon, alt: state.alt, agl, ias, gs: (state.gs ?? 0) * 1.944, vs: state.vs, n1: state.n1L,
+      flaps: flapsAt() ?? flapsNow(), gear: gearReal(), phase: co.phase, fuel: state.fuel });
+  } catch (e) { /* the log never stops the callouts */ }
   if (co.phase === "takeoff") {
     if (ias >= 40 && (state.n1L ?? 0) > 80 && (state.n1R ?? 0) > 80) once("thrust", "Thrust set");
     if (!ziboSaysFoCallouts()) {
@@ -627,7 +663,7 @@ async function fetchSimbrief() {
   let cum = 0;
   const fixes = [].concat(j.navlog?.fix || []).map((f) => ({ id: f.ident, lat: Number(f.pos_lat), lon: Number(f.pos_long), alt: Number(f.altitude_feet) || 0, nm: (cum += Number(f.distance) || 0) }));
   route = { name, orig, dest, airac: j.params.airac, route: j.general.route, cruise: j.general.initial_altitude,
-    fuel: { ramp: j.fuel.plan_ramp, units: j.params.units }, zfw: j.weights.est_zfw, pax: j.weights.pax_count,
+    fuel: { ramp: j.fuel.plan_ramp, trip: j.fuel.enroute_burn, landing: j.fuel.plan_landing, units: j.params.units }, zfw: j.weights.est_zfw, pax: j.weights.pax_count,
     points: [{ id: orig, lat: Number(j.origin.pos_lat), lon: Number(j.origin.pos_long), alt: Number(j.origin.elevation) || 0, nm: 0 }, ...fixes.filter((x) => x.id !== dest), { id: dest, lat: Number(j.destination.pos_lat), lon: Number(j.destination.pos_long), alt: Number(j.destination.elevation) || 0, nm: cum }] };
   log("simbrief", `${name} loaded: FMC RTE, CO ROUTE ${name}`);
   return route;
@@ -678,6 +714,9 @@ http.createServer(async (req, res) => {
       const from = Math.max(0, Number(url.searchParams.get("from") || 0) - trackBase);
       return json(res, 200, { id: trackId, base: trackBase, points: track.slice(from) });
     }
+    if (url.pathname === "/api/flights") return json(res, 200, logbook.list(Number(url.searchParams.get("limit")) || 50));
+    const fm = url.pathname.match(/^\/api\/flights\/(\d+)$/);
+    if (fm) { const rep = logbook.report(Number(fm[1])); return rep ? json(res, 200, rep) : json(res, 404, { ok: false }); }
     if (url.pathname === "/api/lists") return json(res, 200, { checklists: Object.keys(CHECKLISTS), flows: Object.keys(FLOWS) });
     const f = path.join(PUB, url.pathname === "/" ? "index.html" : path.normalize(url.pathname).replace(/^([\\/])+/, ""));
     if (!f.startsWith(PUB) || !fs.existsSync(f)) { res.writeHead(404); return res.end(); }

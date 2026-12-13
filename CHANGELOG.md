@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased: phase 3 on the open source layout (13/12/2026)
+
+* Phase 3 (old pull request #10: logbook and post-flight debrief) moved into `src/lib/debrief.cjs` and
+  `public/debrief.html`.
+* The logbook is plain files in `<flightsDir>/logbook` (`<id>.json` per flight, `<id>.jsonl` for samples and events)
+  instead of `node:sqlite`, which only exists from Node 22.5; the copilot keeps working on Node 18 and later.
+
 ## Unreleased: phase 2 on the open source layout (13/12/2026)
 
 * Phase 2 (old pull requests #7 to #9: flight phases, interactive 737NG checklists, fuller flows and overhead
@@ -37,6 +44,37 @@
   Zibo build reads 0, and the levers / MCP lights are used until then.
 * A phone that is not paired loads the page and sees how to pair; everything under `/api` still needs pairing.
 * Command queue: after a timeout the next command waits until the slow one has stopped (at most 2 s more).
+
+## Unreleased: phase 3, flight debrief (28/11/2026)
+
+### Added
+
+* Local logbook (`lib/debrief.cjs`); first written with `node:sqlite`, now plain files (see the phase 3 port above).
+  A flight starts at pushback or taxi and ends at shutdown. It keeps:
+  * origin, destination, route, AIRAC and cruise level from SimBrief;
+  * block out, takeoff, landing and block in times;
+  * fuel at each of those moments, against the SimBrief trip and landing fuel;
+  * samples every 2 s for the flown profile, and the planned profile;
+  * touchdown sink rate (last airborne value) and peak G (`sim/flightmodel/forces/g_nrml`);
+  * phase changes, go-arounds, the copilot's warnings, and each checklist with its open items.
+* Analysis of the whole flight, not just the landing:
+  * approach stability at 1000 and 500 ft, plus the share of the final approach that was unstable (only the last
+    approach counts after a go-around);
+  * speed against VREF;
+  * flap overspeeds and configuration warnings;
+  * the 8 normal checklists done;
+  * touchdown.
+* Grade: each area is scored 0 to 100, then a weighted overall. A go-around is counted but does not lower the grade.
+  A flight in progress has no grade.
+* Post-flight report at `/debrief.html`, linked from the map:
+  * logbook list;
+  * area grades;
+  * times, and fuel flown against plan;
+  * approach and landing, and procedures;
+  * vertical profile flown against planned;
+  * final approach speed against the stable band;
+  * event timeline.
+* No phase changes or logging while X-Plane has no position (loading or at the menu).
 
 ## Unreleased: phase 2, third part (28/11/2026)
 
