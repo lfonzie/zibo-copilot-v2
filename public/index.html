@@ -24,6 +24,9 @@
   .fma b { font:700 15px/1.2 var(--num); color:var(--green); letter-spacing:.02em; }
   .fma i { font:600 11px/1.2 var(--num); font-style:normal; color:#e8eef2; letter-spacing:.02em; min-height:13px; } /* armed modes: white, as on the PFD */
   .fma b.off { color:#3c4954; }
+  /* Airport diagram labels: runway ids white on black like the signs, taxiway names black on yellow like the signs */
+  .rwyid { color:#fff; font:700 11px/16px var(--num); text-align:center; text-shadow:0 0 3px #000; }
+  .twyid { color:#111; background:#f2c94c; font:700 10px/14px var(--num); text-align:center; border-radius:2px; padding:0 3px; width:auto !important; white-space:nowrap; }
   /* Overhead: grey panels like the NG overhead; positions as segmented switches; lamps dark until lit */
   .ovh { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
   .ovh section { background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:10px 12px 12px; }
@@ -304,8 +307,46 @@ $('typed').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.targe
 // map
 const map = L.map('map', { zoomControl: false }).setView([28.43, -81.31], 9);
 L.control.zoom({ position: 'topright' }).addTo(map);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16, attribution: 'Tiles &copy; Esri' }).addTo(map);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 }).addTo(map);
+// tiles stop at 16; the map zooms to 19 so the airport diagram (from the installed scenery) can be read
+map.setMaxZoom(19);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 16, attribution: 'Tiles &copy; Esri · airports: X-Plane scenery' }).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 16 }).addTo(map);
+// ---- Airport diagrams: pavement, runways, taxiways with names and gates, drawn from zoom 13 ----
+const apt = { layers: {}, group: L.layerGroup().addTo(map), loading: {} };
+function runwayPoly(r) {
+  const [a, b] = r.ends, k = Math.PI / 180, mLat = 111320, mLon = 111320 * Math.cos(a.lat * k);
+  const dx = (b.lon - a.lon) * mLon, dy = (b.lat - a.lat) * mLat, len = Math.hypot(dx, dy) || 1, w = r.width / 2;
+  const ox = (-dy / len) * w / mLon, oy = (dx / len) * w / mLat;
+  return [[a.lat + oy, a.lon + ox], [b.lat + oy, b.lon + ox], [b.lat - oy, b.lon - ox], [a.lat - oy, a.lon - ox]];
+}
+async function loadAirport(icao) {
+  icao = String(icao || '').toUpperCase(); if (!icao || apt.layers[icao] || apt.loading[icao]) return;
+  apt.loading[icao] = true;
+  try {
+    const r = await fetch('/api/airport/' + icao);
+    if (r.status === 503) { setTimeout(() => loadAirport(icao), 5000); return; } // index still being built: try again
+    if (!r.ok) return; const a = await r.json();
+    const g = L.layerGroup();
+    for (const poly of a.pavement) L.polygon(poly, { stroke: false, fillColor: '#3a4652', fillOpacity: .85, interactive: false }).addTo(g);
+    for (const rw of a.runways) {
+      L.polygon(runwayPoly(rw), { color: '#e9edf1', weight: 1, fillColor: '#0f1418', fillOpacity: 1, interactive: false }).addTo(g);
+      for (const [i, e] of rw.ends.entries()) L.marker([e.lat, e.lon], { interactive: false, icon: L.divIcon({ className: 'rwyid', html: esc(e.id), iconSize: [34, 16], iconAnchor: [17, i ? -2 : 18] }) }).addTo(g);
+    }
+    // taxiways: route network edges; each name labelled once, on its longest edge
+    const best = {};
+    for (const [n1, n2, name] of a.taxi.edges) { const p = a.taxi.nodes[n1], q = a.taxi.nodes[n2]; if (!p || !q) continue;
+      L.polyline([p, q], { color: '#f2c94c', weight: 1.5, opacity: .8, interactive: false }).addTo(g);
+      const len = Math.hypot(p[0] - q[0], p[1] - q[1]); if (name && (!best[name] || best[name].len < len)) best[name] = { len, at: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] }; }
+    for (const [name, b] of Object.entries(best)) L.marker(b.at, { interactive: false, icon: L.divIcon({ className: 'twyid', html: esc(name), iconSize: [40, 14], iconAnchor: [20, 7] }) }).addTo(g);
+    for (const gt of a.gates) L.circleMarker([gt.lat, gt.lon], { radius: 3, color: '#4fd6f0', weight: 1, fillOpacity: .6 }).bindTooltip(esc(gt.name || gt.type), { direction: 'top' }).addTo(g);
+    apt.layers[icao] = g; showAirports();
+  } catch {} finally { delete apt.loading[icao]; }
+}
+function showAirports() { const on = map.getZoom() >= 13; for (const g of Object.values(apt.layers)) { if (on && !apt.group.hasLayer(g)) apt.group.addLayer(g); if (!on) apt.group.removeLayer(g); } }
+map.on('zoomend', showAirports);
+// the airport the aircraft is at or near (checked every 30 s), plus origin and destination when a plan is loaded
+setInterval(async () => { if (!lastState || !(lastState.lat || lastState.lon)) return;
+  try { const near = await fetch(`/api/airport/near?lat=${lastState.lat}&lon=${lastState.lon}`).then(r => r.ok ? r.json() : []); if (near[0] && near[0].nm < 8) loadAirport(near[0].icao); } catch {} }, 30000);
 // Flightradar-style altitude colours
 const ALT_STOPS = [[0,'#e7e035'],[5000,'#7ad151'],[12000,'#2fbbb0'],[20000,'#3b7bd4'],[30000,'#8a4fd6'],[40000,'#d64fb0']];
 function altColor(a) { for (let i = ALT_STOPS.length - 1; i >= 0; i--) if (a >= ALT_STOPS[i][0]) return ALT_STOPS[i][1]; return ALT_STOPS[0][1]; }
@@ -572,6 +613,7 @@ $('wx').onclick = () => loadWx([$('orig').value, $('dest').value].filter(Boolean
 async function loadWx(ids) { const w = await fetch('/api/metar?ids=' + encodeURIComponent(ids)).then(r => r.json()); $('metar').textContent = (w || []).map(x => `${x.raw}\n${x.taf}`).join('\n\n') || 'No weather.'; }
 function showRoute(p) {
   if (routeLine) routeLine.remove(); if (routeMarks) routeMarks.remove();
+  loadAirport(p.orig); loadAirport(p.dest); // diagrams of the departure and arrival airports
   routeLine = L.polyline(p.points.map(x => [x.lat, x.lon]), { color: '#e86ad8', weight: 3 }).addTo(map);
   routeMarks = L.layerGroup(p.points.map(x => L.circleMarker([x.lat, x.lon], { radius: 3, color: '#e86ad8' }).bindTooltip(x.id))).addTo(map);
   map.fitBounds(routeLine.getBounds(), { padding: [30, 30] }); setFollow(false);

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased: phase 5a on the open source layout (13/12/2026)
+
+* Phase 5a (old pull request #12: airport diagrams from the installed scenery) moved into `src/lib/aeroportos.cjs`.
+* The X-Plane folder comes from `xplane.dir` (no fixed `C:\X-Plane 11`), the index cache goes to `cacheDir`
+  (default `cache/`, env `ZC_CACHE_DIR`), and X-Plane 12's `*GLOBAL_AIRPORTS*` entry (Global Scenery) is read too.
+* Fixed in review: the index was built on the main thread and froze the copilot (UDP, callouts, app) for seconds
+  on the first start or after a scenery change; it now runs in a worker thread. Pack folders with accents (UTF-8
+  scenery_packs.ini) were skipped. An unreadable apt.dat or an unwritable cache no longer turns the maps off, and the
+  origin/destination diagrams retry while the index is being built.
+
 ## Unreleased: phase 4 on the open source layout (13/12/2026)
 
 * Phase 4 (old pull request #11: 737NG overhead panel in the app) moved into `src/lib/overhead.cjs`, `src/server.cjs`
@@ -53,6 +63,12 @@
   Zibo build reads 0, and the levers / MCP lights are used until then.
 * A phone that is not paired loads the page and sees how to pair; everything under `/api` still needs pairing.
 * Command queue: after a timeout the next command waits until the slow one has stopped (at most 2 s more).
+
+## Unreleased: phase 5, airport maps (28/11/2026)
+
+* Airport diagrams on the map from the scenery installed in X-Plane (lib/aeroportos.cjs): pavement, runways with their numbers, the taxi route network with taxiway names (labelled like the yellow signs) and gates/parking with their names. Scenery packs are read in `scenery_packs.ini` order, so a custom airport wins over Global Airports, as in the sim.
+* An index of the 37,049 installed airports is built in the background on the first start (about 6 s) and cached in `cache/`; it is rebuilt when an apt.dat changes. One airport is read in under 15 ms.
+* The diagrams of the SimBrief origin and destination load with the plan, and the airport the aircraft is at (within 8 nm) every 30 s. They show from zoom 13; the map now zooms to 19.
 
 ## Unreleased: phase 4, overhead panel (28/11/2026)
 

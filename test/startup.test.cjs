@@ -11,7 +11,7 @@ test("server starts with the default logbook folder", async (t) => {
   const port = 19300 + Math.floor(Math.random() * 500);
   let err = "";
   const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], {
-    env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: "1", ZC_VOICE: "none", ZC_FLIGHTS_DIR: tmp, ZC_ACCESS_FILE: path.join(tmp, "access.txt"), ZC_XP_DIR: tmp },
+    env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: "1", ZC_VOICE: "none", ZC_FLIGHTS_DIR: tmp, ZC_CACHE_DIR: path.join(tmp, "cache"), ZC_ACCESS_FILE: path.join(tmp, "access.txt"), ZC_XP_DIR: tmp },
     stdio: ["ignore", "ignore", "pipe"] });
   srv.stderr.on("data", (d) => { err += d; });
   t.after(() => { srv.kill(); fs.rmSync(tmp, { recursive: true, force: true }); });

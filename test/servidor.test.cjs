@@ -31,8 +31,8 @@ test("copilot server against a fake X-Plane", async (t) => {
   });
   const port = 18790 + Math.floor(Math.random() * 500);
   const accessFile = path.join(require("node:os").tmpdir(), `copilot-acesso-${process.pid}.txt`);
-  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_LOGBOOK_DIR: ":memory:", ZC_XP_DIR: require("node:os").tmpdir() }, stdio: "ignore" });
-  t.after(() => { srv.kill(); sim.close(); require("node:fs").rmSync(accessFile, { force: true }); });
+  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_LOGBOOK_DIR: ":memory:", ZC_CACHE_DIR: path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), ZC_XP_DIR: require("node:os").tmpdir() }, stdio: "ignore" });
+  t.after(() => { srv.kill(); sim.close(); require("node:fs").rmSync(accessFile, { force: true }); require("node:fs").rmSync(path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), { recursive: true, force: true }); });
   const spoken = async () => { // the "say" events from one frame of the app stream
     const ac = new AbortController(), r = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ac.signal });
     const reader = r.body.getReader(); let buf = "";

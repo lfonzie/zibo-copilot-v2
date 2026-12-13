@@ -1,6 +1,7 @@
 node_modules/
 config.json
 flights/
+cache/
 *.bak*
 .DS_Store
 Thumbs.db

@@ -27,6 +27,14 @@ const PILOT_ID = String(CFG.simbrief.pilotId || "").trim();
 const voice = createVoice(CFG.voice);
 // Logbook in <flightsDir>/logbook; ZC_LOGBOOK_DIR=":memory:" keeps it in memory (tests)
 const logbook = new Logbook(process.env.ZC_LOGBOOK_DIR === ":memory:" ? null : process.env.ZC_LOGBOOK_DIR || path.join(CFG.flightsDir, "logbook"));
+// Airport maps from the installed scenery: the index (37k airports, several seconds the first time) is built in a
+// worker thread so the copilot keeps running, and cached in <cacheDir>/apt-index.json (rebuilt when scenery changes)
+const AP = require("./lib/aeroportos.cjs");
+let aptIndex = null;
+setTimeout(() => {
+  if (!XP_DIR) { log("info", "Airport maps off: set xplane.dir in config.json"); return; }
+  AP.loadIndexAsync(XP_DIR, path.join(CFG.cacheDir, "apt-index.json")).then((idx) => { aptIndex = idx; }, (e) => console.warn("Airport index:", e.message));
+}, 2000);
 let profile = { datarefs: {}, commands: {} }; let simMajor = null;
 // Pairing code for other devices (phone). Kept in a local file, not in git; delete the file to unpair everything.
 const ACCESS = acesso.loadOrCreateCode(CFG.accessFile);
@@ -743,6 +751,9 @@ http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/cmd" && req.method === "POST") return json(res, 200, await handleCommand((await body(req)).text));
     if (url.pathname === "/api/overhead/layout") return json(res, 200, OVH.layout());
+    if (url.pathname === "/api/airport/near") return aptIndex ? json(res, 200, AP.nearest(aptIndex, Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), 5)) : json(res, 503, { ok: false, text: "Airport index not ready" });
+    const am = url.pathname.match(/^\/api\/airport\/([A-Za-z0-9]{3,7})$/);
+    if (am) { if (!aptIndex) return json(res, 503, { ok: false, text: "Airport index not ready" }); const a = AP.readAirport(aptIndex, am[1]); return a ? json(res, 200, a) : json(res, 404, { ok: false }); }
     if ((url.pathname === "/api/cdu" || url.pathname === "/api/mcp" || url.pathname === "/api/overhead") && req.method === "POST" && !fresh()) return json(res, 503, { ok: false, text: "No data from the simulator" });
     if (url.pathname === "/api/cdu" && req.method === "POST") { const b = await body(req); if (b.type) await cduType(String(b.type).toUpperCase()); else cduKey(b.key); return json(res, 200, { ok: true }); }
     if (url.pathname === "/api/overhead" && req.method === "POST") {

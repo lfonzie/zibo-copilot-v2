@@ -19,6 +19,8 @@ const DEFAULTS = {
   // auto | windows | macos | linux | browser | none
   voice: { backend: "auto", windowsVoice: "Microsoft David Desktop" },
   flightsDir: path.join(ROOT, "flights"),
+  // Files the copilot can rebuild (airport index)
+  cacheDir: path.join(ROOT, "cache"),
   // Who says 80 knots, V1, rotate and positive rate: "copilot", "zibo" (the Zibo FO voice) or "auto" (Zibo dataref)
   foCallouts: "copilot",
   // Pairing code for phones and tablets (created on first start, not in git). Delete it to unpair every device.
@@ -57,6 +59,7 @@ function fromEnv(env) {
   if (env.ZC_ACCESS_FILE) o.accessFile = env.ZC_ACCESS_FILE;
   if (env.ZC_FO_CALLOUTS) o.foCallouts = env.ZC_FO_CALLOUTS;
   if (env.ZC_FLIGHTS_DIR) o.flightsDir = env.ZC_FLIGHTS_DIR;
+  if (env.ZC_CACHE_DIR) o.cacheDir = env.ZC_CACHE_DIR;
   return o;
 }
 
