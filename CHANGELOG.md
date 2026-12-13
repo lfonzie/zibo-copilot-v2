@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased: phase 5b on the open source layout (13/12/2026)
+
+* Phase 5b (old pull request #13: EFB) moved into `src/lib/efb.cjs`, `src/server.cjs` and `public/index.html`.
+* En route panel in the Plan tab: next fix and distance remaining (the Zibo FMC `fms/dist_to_dest` when it has one,
+  else along the SimBrief route), ETA at the current ground speed, top of descent (the Zibo FMC `fms/vnav_td_dist`,
+  else a 3:1 + 10 nm estimate, labelled as such), fuel on board against the SimBrief plan, distance off track.
+* Departure and arrival briefing: airport, elevation and transition altitude/level from the installed scenery (`1302`
+  rows of apt.dat), the planned runway with heading and length, head and crosswind from the METAR, decoded weather
+  with flight category and QNH, the TAF in groups, and a route card (SID/STAR, cruise, time en route, alternate, cost
+  index, planned fuel).
+* AIRAC by region from the Custom Data header in `xplane.dir`, with the cycle dates.
+* The last SimBrief plan is kept in `<cacheDir>/route.json` (env `ZC_ROUTE_FILE`) and reloaded when the server restarts.
+
 ## Unreleased: phase 5a on the open source layout (13/12/2026)
 
 * Phase 5a (old pull request #12: airport diagrams from the installed scenery) moved into `src/lib/aeroportos.cjs`.

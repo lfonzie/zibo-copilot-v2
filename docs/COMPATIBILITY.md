@@ -47,6 +47,8 @@ the MCP lights until then. Still, check that they move in X-Plane 12 with the Zi
 - `laminar/B738/autopilot/pfd_spd_mode`, `pfd_hdg_mode`, `pfd_alt_mode`, `pfd_hdg_mode_arm`, `pfd_alt_mode_arm` (FMA strip)
 - `sim/aircraft/parts/acf_gear_deploy[0]` to `[2]` (gear down / in transit)
 - `sim/flightmodel2/wing/flap1_deg[0]` (flaps in transit)
+- `laminar/B738/fms/vnav_td_dist` and `laminar/B738/fms/dist_to_dest` (EFB top of descent and distance remaining;
+  without them the EFB uses the SimBrief route and a 3:1 estimate)
 
 An overhead lamp that uses the same dataref as another key (for example `lamp_genOffBus1` and `genOffBus1`) is read
 under the first key only: to rename it for a version, rename that first key in the profile.

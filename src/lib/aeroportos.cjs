@@ -87,6 +87,7 @@ function parseAirport(text, icao) {
   for (const line of text.split(/\r?\n/)) {
     const p = line.trim().split(/\s+/), code = p[0];
     if (code === "1" || code === "16" || code === "17") { ap.elev = Number(p[1]); ap.name = p.slice(5).join(" "); }
+    else if (code === "1302" && (p[1] === "transition_alt" || p[1] === "transition_level")) ap[p[1] === "transition_alt" ? "transAlt" : "transLevel"] = Number(p[2]) || null;
     else if (code === "100") ap.runways.push({ width: Number(p[1]), ends: [{ id: p[8], lat: +p[9], lon: +p[10] }, { id: p[17], lat: +p[18], lon: +p[19] }] });
     else if (code === "110") { poly = []; ring = []; ap.pavement.push(poly); }
     else if (["111", "112", "113", "114", "115", "116"].includes(code) && ring) {

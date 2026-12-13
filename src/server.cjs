@@ -15,6 +15,7 @@ const { fma } = require("./lib/fma.cjs");
 const { gearState, flapsActual, createSeen } = require("./lib/configuracao.cjs");
 const { createQueue } = require("./lib/fila.cjs");
 const { Logbook } = require("./lib/debrief.cjs");
+const EFB = require("./lib/efb.cjs");
 const { buildChecklists, runChecklist: runChecklistItems, RESPONSE: CK_RESPONSE, REPEAT: CK_REPEAT, SKIP: CK_SKIP } = require("./lib/checklists.cjs");
 const { next: nextPhase, LABEL: PHASE_LABEL, SUGGEST: PHASE_SUGGEST } = require("./lib/fases.cjs");
 const acesso = require("./lib/acesso.cjs");
@@ -104,6 +105,8 @@ const BASE_REFS = {
   gearDep0: "sim/aircraft/parts/acf_gear_deploy[0]", gearDep1: "sim/aircraft/parts/acf_gear_deploy[1]", gearDep2: "sim/aircraft/parts/acf_gear_deploy[2]",
   flapDeg: "sim/flightmodel2/wing/flap1_deg[0]",
   gNormal: "sim/flightmodel/forces/g_nrml",
+  // Zibo FMC: distance to T/D (9999 or 0 without one) and to destination (B738.a_fms.lua)
+  fmcTd: "laminar/B738/fms/vnav_td_dist", fmcDist: "laminar/B738/fms/dist_to_dest",
   // 0 = the Zibo first officer says 80 knots, V1, rotate and positive rate itself (B738.a_AXP_4_FMOD_logic.lua)
   ziboFoOff: "laminar/b738/fmodpack/disable_fo_callout",
   // Overhead positions for the 737NG checklists (manipulators and animation ranges of b738_cockpit.obj,
@@ -696,7 +699,9 @@ setInterval(() => {
 }, 200);
 
 // ---------- SimBrief and METAR ----------
-let route = null;
+// the last SimBrief plan is kept, so a server restart in the middle of a flight keeps the route, EFB and debrief plan
+const ROUTE_FILE = process.env.ZC_ROUTE_FILE || path.join(CFG.cacheDir, "route.json");
+let route = (() => { try { return JSON.parse(fs.readFileSync(ROUTE_FILE, "utf8")); } catch { return null; } })();
 async function fetchSimbrief() {
   if (!PILOT_ID) throw new Error("No SimBrief Pilot ID: set simbrief.pilotId in config.json");
   if (!XP_DIR) throw new Error("X-Plane folder not found: set xplane.dir in config.json");
@@ -709,11 +714,19 @@ async function fetchSimbrief() {
   fs.writeFileSync(path.join(plans, name + ".xml"), await (await fetch(`https://www.simbrief.com/api/xml.fetcher.php?userid=${PILOT_ID}`)).text());
   // planned altitude and cumulative distance per fix, for the vertical profile
   let cum = 0;
-  const fixes = [].concat(j.navlog?.fix || []).map((f) => ({ id: f.ident, lat: Number(f.pos_lat), lon: Number(f.pos_long), alt: Number(f.altitude_feet) || 0, nm: (cum += Number(f.distance) || 0) }));
+  // planned fuel on board per fix (kg), for fuel planned vs actual
+  const kg = (v) => (v == null || v === "" ? null : j.params.units === "lbs" ? Number(v) * 0.4536 : Number(v));
+  const navlog = [].concat(j.navlog?.fix || []);
+  const fixes = navlog.map((f) => ({ id: f.ident, lat: Number(f.pos_lat), lon: Number(f.pos_long), alt: Number(f.altitude_feet) || 0, nm: (cum += Number(f.distance) || 0), fuel: kg(f.fuel_plan_onboard) }));
+  const procs = () => [...new Set(navlog.filter((f) => f.is_sid_star === "1" && f.via_airway && f.via_airway !== "DCT").map((f) => f.via_airway))];
   route = { name, orig, dest, airac: j.params.airac, route: j.general.route, cruise: j.general.initial_altitude,
-    fuel: { ramp: j.fuel.plan_ramp, trip: j.fuel.enroute_burn, landing: j.fuel.plan_landing, units: j.params.units }, zfw: j.weights.est_zfw, pax: j.weights.pax_count,
-    points: [{ id: orig, lat: Number(j.origin.pos_lat), lon: Number(j.origin.pos_long), alt: Number(j.origin.elevation) || 0, nm: 0 }, ...fixes.filter((x) => x.id !== dest), { id: dest, lat: Number(j.destination.pos_lat), lon: Number(j.destination.pos_long), alt: Number(j.destination.elevation) || 0, nm: cum }] };
+    fuel: { ramp: j.fuel.plan_ramp, trip: j.fuel.enroute_burn, landing: j.fuel.plan_landing, reserve: j.fuel.reserve, alternate: j.fuel.alternate_burn, units: j.params.units }, zfw: j.weights.est_zfw, pax: j.weights.pax_count,
+    briefing: { origRwy: j.origin.plan_rwy || null, destRwy: j.destination.plan_rwy || null, alternate: j.alternate?.icao_code || null,
+      procedures: procs(), enrouteSec: Number(j.times?.est_time_enroute) || null, costIndex: j.general.costindex || null },
+    points: [{ id: orig, lat: Number(j.origin.pos_lat), lon: Number(j.origin.pos_long), alt: Number(j.origin.elevation) || 0, nm: 0, fuel: kg(j.fuel.plan_takeoff) },
+      ...fixes.filter((x) => x.id !== dest), { id: dest, lat: Number(j.destination.pos_lat), lon: Number(j.destination.pos_long), alt: Number(j.destination.elevation) || 0, nm: cum, fuel: kg(j.fuel.plan_landing) }] };
   log("simbrief", `${name} loaded: FMC RTE, CO ROUTE ${name}`);
+  try { fs.mkdirSync(path.dirname(ROUTE_FILE), { recursive: true }); fs.writeFileSync(ROUTE_FILE, JSON.stringify(route)); } catch {}
   return route;
 }
 async function metar(ids) {
@@ -721,7 +734,42 @@ async function metar(ids) {
   if (!clean) return [];
   const r = await fetch(`https://aviationweather.gov/api/data/metar?ids=${clean}&format=json&taf=true`);
   const j = await r.json();
-  return j.map((x) => ({ id: x.icaoId, raw: x.rawOb, taf: x.rawTaf || "", altim: x.altim, wind: `${x.wdir}/${x.wspd}` }));
+  return j.map((x) => ({ id: x.icaoId, raw: x.rawOb, taf: x.rawTaf || "", altim: x.altim, wind: `${x.wdir}/${x.wspd}`, decoded: EFB.decodeMetar(x) }));
+}
+
+// ---------- EFB: progress, ETA, T/D, fuel, briefing, AIRAC (lib/efb.cjs) ----------
+const AIRAC = (() => { try { return XP_DIR ? EFB.airacRegions(fs.readFileSync(path.join(XP_DIR, "Custom Data", "earth_fix.dat"), "latin1").slice(0, 600)) : []; } catch { return []; } })();
+function efbNow() {
+  const pos = { lat: state.lat, lon: state.lon }, prog = route ? EFB.progress(route.points, pos) : null;
+  const gsKt = (state.gs ?? 0) * 1.944;
+  // the FMC values when the Zibo has them (vnav_td_dist is 9999 or 0 without a T/D)
+  const fmcTd = state.fmcTd > 0 && state.fmcTd < 9000 ? +Number(state.fmcTd).toFixed(1) : null;
+  const fmcDist = state.fmcDist > 0 && state.fmcDist < 20000 ? +Number(state.fmcDist).toFixed(1) : null;
+  const remaining = fmcDist ?? prog?.remaining ?? null;
+  const destElev = route?.points?.at(-1)?.alt ?? 0;
+  const planned = prog ? EFB.plannedFuelAt(route.points, prog.along) : null, actual = state.fuel ?? null;
+  return { route: route ? `${route.orig}-${route.dest}` : null, along: prog?.along ?? null, remaining, remainingSource: fmcDist != null ? "FMC" : prog ? "route" : null,
+    next: prog?.next ?? null, offTrack: prog?.offTrack ?? null, eta: EFB.eta(remaining, gsKt),
+    tod: fmcTd ?? (co.phase === "climb" || co.phase === "cruise" ? EFB.todEstimate(remaining, state.alt, destElev) : null), todSource: fmcTd != null ? "FMC" : "3:1 estimate",
+    fuel: { actual: actual == null ? null : Math.round(actual), planned: planned == null ? null : Math.round(planned), diff: actual != null && planned != null ? Math.round(actual - planned) : null,
+      landingPlanned: route?.points?.at(-1)?.fuel != null ? Math.round(route.points.at(-1).fuel) : null }, airac: AIRAC };
+}
+// Departure and arrival briefing: airport data from the installed scenery, runway, wind components, transition
+async function briefing() {
+  if (!route) return null;
+  const wx = await metar(`${route.orig},${route.dest}`).catch(() => []);
+  const side = (icao, rwyId) => {
+    const a = aptIndex ? AP.readAirport(aptIndex, icao) : null, w = wx.find((x) => x.id === icao)?.decoded || null;
+    const rwys = (a?.runways || []).map(EFB.runwayInfo);
+    const pick = rwys.find((r) => r.ids.includes(rwyId));
+    const end = pick ? pick.ids.indexOf(rwyId) : -1;
+    return { icao, name: a?.name ?? null, elev: a?.elev ?? null, transAlt: a?.transAlt ?? null, transLevel: a?.transLevel ?? null, runway: rwyId,
+      runwayInfo: pick ? { hdg: pick.hdg[end], lengthM: pick.lengthM, widthM: pick.widthM } : null,
+      wind: pick && w ? EFB.windComponents(pick.hdg[end], w.wind.dir, w.wind.gust || w.wind.kt) : null, metar: w, runways: rwys };
+  };
+  return { departure: side(route.orig, route.briefing?.origRwy), arrival: side(route.dest, route.briefing?.destRwy), alternate: route.briefing?.alternate,
+    procedures: route.briefing?.procedures || [], enrouteMin: route.briefing?.enrouteSec ? Math.round(route.briefing.enrouteSec / 60) : null, cruise: route.cruise,
+    fuel: route.fuel, costIndex: route.briefing?.costIndex };
 }
 
 // ---------- HTTP ----------
@@ -751,6 +799,8 @@ http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/cmd" && req.method === "POST") return json(res, 200, await handleCommand((await body(req)).text));
     if (url.pathname === "/api/overhead/layout") return json(res, 200, OVH.layout());
+    if (url.pathname === "/api/efb") return json(res, 200, efbNow());
+    if (url.pathname === "/api/briefing") return json(res, route ? 200 : 404, (await briefing()) || { ok: false, text: "Load a SimBrief plan first" });
     if (url.pathname === "/api/airport/near") return aptIndex ? json(res, 200, AP.nearest(aptIndex, Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), 5)) : json(res, 503, { ok: false, text: "Airport index not ready" });
     const am = url.pathname.match(/^\/api\/airport\/([A-Za-z0-9]{3,7})$/);
     if (am) { if (!aptIndex) return json(res, 503, { ok: false, text: "Airport index not ready" }); const a = AP.readAirport(aptIndex, am[1]); return a ? json(res, 200, a) : json(res, 404, { ok: false }); }

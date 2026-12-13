@@ -31,8 +31,13 @@ test("copilot server against a fake X-Plane", async (t) => {
   });
   const port = 18790 + Math.floor(Math.random() * 500);
   const accessFile = path.join(require("node:os").tmpdir(), `copilot-acesso-${process.pid}.txt`);
-  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_LOGBOOK_DIR: ":memory:", ZC_CACHE_DIR: path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), ZC_XP_DIR: require("node:os").tmpdir() }, stdio: "ignore" });
-  t.after(() => { srv.kill(); sim.close(); require("node:fs").rmSync(accessFile, { force: true }); require("node:fs").rmSync(path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), { recursive: true, force: true }); });
+  // a saved SimBrief plan (what the server keeps after "Load latest plan"), so the EFB can be tested offline
+  const routeFile = path.join(require("node:os").tmpdir(), `copilot-route-${process.pid}.json`);
+  require("node:fs").writeFileSync(routeFile, JSON.stringify({ name: "SBGRSBRJ", orig: "SBGR", dest: "SBRJ", cruise: "24000", fuel: { units: "kgs", ramp: "6800" },
+    briefing: { origRwy: "09L", destRwy: "20L", alternate: "SBGL", procedures: ["UTRAP1A"], enrouteSec: 2700 },
+    points: [{ id: "SBGR", lat: -23.43, lon: -46.47, alt: 2459, nm: 0, fuel: 6500 }, { id: "MID", lat: -23.2, lon: -45.0, alt: 24000, nm: 82, fuel: 5300 }, { id: "SBRJ", lat: -22.91, lon: -43.16, alt: 11, nm: 185, fuel: 4100 }] }));
+  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_LOGBOOK_DIR: ":memory:", ZC_CACHE_DIR: path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), ZC_XP_DIR: require("node:os").tmpdir(), ZC_ROUTE_FILE: routeFile }, stdio: "ignore" });
+  t.after(() => { srv.kill(); sim.close(); for (const f of [accessFile, routeFile]) require("node:fs").rmSync(f, { force: true }); require("node:fs").rmSync(path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), { recursive: true, force: true }); });
   const spoken = async () => { // the "say" events from one frame of the app stream
     const ac = new AbortController(), r = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ac.signal });
     const reader = r.body.getReader(); let buf = "";
@@ -266,6 +271,22 @@ test("copilot server against a fake X-Plane", async (t) => {
     assert.deepStrictEqual(await post("packR", 1), { status: 409, ok: false, text: "Unable, checklist in progress", busy: true });
     await cmd("cancel"); await list;
     assert.ok(!sim.received.cmnd.slice(sent).some((c) => /pack/.test(c)));
+  });
+
+  await t.test("EFB: progress on the saved plan, FMC T/D when the Zibo has one, AIRAC", async () => {
+    const v = sim.values;
+    Object.assign(v, { "sim/flightmodel/position/latitude": -23.21, "sim/flightmodel/position/longitude": -45.06, "sim/flightmodel/position/groundspeed": 220, "sim/flightmodel/weight/m_fuel_total": 5100,
+      "laminar/B738/fms/vnav_td_dist": 9999, "laminar/B738/fms/dist_to_dest": 0 });
+    await wait(500);
+    let e = await (await fetch(`http://127.0.0.1:${port}/api/efb`)).json();
+    assert.strictEqual(e.route, "SBGR-SBRJ"); assert.strictEqual(e.next, "MID"); assert.strictEqual(e.remainingSource, "route");
+    assert.ok(Math.abs(e.remaining - 106) < 3, String(e.remaining)); assert.ok(e.eta > Date.now());
+    assert.ok(e.fuel.planned > 5300 && e.fuel.planned < 5400, String(e.fuel.planned)); assert.strictEqual(e.fuel.actual, 5100);
+    v["laminar/B738/fms/vnav_td_dist"] = 42.3; v["laminar/B738/fms/dist_to_dest"] = 101.5; await wait(400);
+    e = await (await fetch(`http://127.0.0.1:${port}/api/efb`)).json();
+    assert.strictEqual(e.tod, 42.3); assert.strictEqual(e.todSource, "FMC"); assert.strictEqual(e.remaining, 101.5); assert.strictEqual(e.remainingSource, "FMC");
+    assert.ok(Array.isArray(e.airac));
+    v["sim/flightmodel/position/latitude"] = -23.43; v["sim/flightmodel/position/longitude"] = -46.47; v["sim/flightmodel/position/groundspeed"] = 0;
   });
 
   await t.test("no command goes out when the sim stops answering", async () => {

@@ -24,6 +24,16 @@
   .fma b { font:700 15px/1.2 var(--num); color:var(--green); letter-spacing:.02em; }
   .fma i { font:600 11px/1.2 var(--num); font-style:normal; color:#e8eef2; letter-spacing:.02em; min-height:13px; } /* armed modes: white, as on the PFD */
   .fma b.off { color:#3c4954; }
+  /* EFB: plain key/value tiles; flight category colours follow the usual chart convention */
+  .efb { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:6px; }
+  .efb > div { background:var(--panel); border:1px solid var(--line); padding:8px 10px; } .efb span { display:block; font-size:11px; color:var(--dim); } .efb b { font:700 16px var(--num); }
+  .efb small { color:var(--dim); font-size:11px; }
+  .efb2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }
+  .brf { background:var(--panel); border:1px solid var(--line); padding:10px 12px; font-size:14px; }
+  .brf h3 { margin:0 0 6px; font:700 18px var(--num); } .brf h3 small { font:400 12px var(--ui); color:var(--dim); margin-left:6px; }
+  .brf table { width:100%; border-collapse:collapse; } .brf td { padding:3px 0; border-bottom:1px solid #26313b; vertical-align:top; } .brf td:first-child { color:var(--dim); width:42%; }
+  .brf pre { white-space:pre-wrap; font:12px/1.4 var(--num); color:var(--cyan); margin:6px 0 0; }
+  .cat { font:700 11px var(--num); padding:1px 5px; border-radius:2px; color:#10161c; } .cat.VFR { background:var(--green); } .cat.MVFR { background:#4f9df0; } .cat.IFR { background:var(--red); } .cat.LIFR { background:var(--mag); }
   /* Airport diagram labels: runway ids white on black like the signs, taxiway names black on yellow like the signs */
   .rwyid { color:#fff; font:700 11px/16px var(--num); text-align:center; text-shadow:0 0 3px #000; }
   .twyid { color:#111; background:#f2c94c; font:700 10px/14px var(--num); text-align:center; border-radius:2px; padding:0 3px; width:auto !important; white-space:nowrap; }
@@ -260,6 +270,9 @@
         <div class="row" style="margin-top:6px"><button class="q" id="gen">1. Create in SimBrief</button><button class="q" id="load">2. Load latest plan</button><button class="q" id="wx">Weather</button></div>
         <div id="ofp" class="mono" style="margin-top:10px"></div>
         <div id="metar" class="mono" style="margin-top:10px;color:var(--cyan)"></div>
+        <h2>En route</h2><div class="efb" id="efbProg"><div class="kbhelp">Load a SimBrief plan to see the progress.</div></div>
+        <h2>Departure and arrival briefing <button class="q" id="brfBtn" style="margin-left:8px">Update</button></h2><div class="efb2" id="brf"></div>
+        <h2>Navigation data (AIRAC)</h2><div id="airac" class="efb"></div>
       </div></div>
     </div>
     <div class="side">
@@ -376,6 +389,41 @@ let routeLine = null, routeMarks = null, follow = true;
 const setFollow = (v) => { follow = v; $('follow').classList.toggle('on', v); };
 map.on('dragstart', () => setFollow(false)); $('follow').onclick = () => setFollow(!follow);
 
+// EFB: progress (every 2 s while the Plan tab is open), briefing on demand, AIRAC
+const hhmm = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
+async function drawEfb() {
+  const e = await fetch('/api/efb').then(r => r.json()).catch(() => null); if (!e) return;
+  const t = (label, val, note) => `<div><span>${label}</span><b>${val ?? '--'}</b>${note ? `<br><small>${note}</small>` : ''}</div>`;
+  $('efbProg').innerHTML = !e.route ? '<div class="kbhelp">Load a SimBrief plan to see the progress.</div>' :
+    t('Next fix', esc(e.next || '--')) + t('Remaining', e.remaining != null ? `${Math.round(e.remaining)} nm` : null, e.remainingSource) + t('ETA', hhmm(e.eta), e.eta ? 'at current ground speed' : 'needs ground speed') +
+    t('Top of descent', e.tod == null ? null : e.tod > 0 ? `in ${Math.round(e.tod)} nm` : 'passed', e.tod == null ? '' : e.todSource) +
+    t('Fuel on board / planned', e.fuel.actual != null ? `${e.fuel.actual} / ${e.fuel.planned ?? '--'}` : null, 'kg') +
+    t('Fuel vs plan', e.fuel.diff == null ? null : `<span style="color:${e.fuel.diff < -300 ? 'var(--amber)' : 'var(--green)'}">${e.fuel.diff > 0 ? '+' : ''}${e.fuel.diff} kg</span>`, `landing planned ${e.fuel.landingPlanned ?? '--'} kg`) +
+    t('Off track', e.offTrack != null ? `${e.offTrack} nm` : null);
+  $('airac').innerHTML = (e.airac || []).map(a => `<div><span>${esc(a.region)}</span><b style="color:${a.current ? 'var(--green)' : a.expired ? 'var(--amber)' : 'inherit'}">${a.cycle}</b><br><small>${a.from} to ${a.to}${a.expired ? ', expired' : a.current ? ', current' : ''}</small></div>`).join('') || '<div><span>AIRAC</span><b>unknown</b></div>';
+}
+setInterval(() => { if ($('vplan').classList.contains('on')) drawEfb(); }, 2000);
+async function drawBriefing() {
+  const b = await fetch('/api/briefing').then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!b) { $('brf').innerHTML = '<div class="kbhelp">Load a SimBrief plan first.</div>'; return; }
+  const ft = (m) => m ? `${Math.round(m)} m / ${Math.round(m * 3.281)} ft` : '--';
+  const card = (title, s) => { const w = s.metar, r = s.runwayInfo, c = s.wind;
+    return `<div class="brf"><h3>${esc(s.icao)}<small>${esc(title)} · ${esc(s.name || '')}</small></h3><table>
+      <tr><td>Elevation</td><td>${s.elev ?? '--'} ft</td></tr>
+      <tr><td>Runway (planned)</td><td>${esc(s.runway || '--')}${r ? ` · ${String(r.hdg).padStart(3, '0')}° true · ${ft(r.lengthM)}` : ''}</td></tr>
+      <tr><td>Wind on the runway</td><td>${c ? `${c.head >= 0 ? 'head' : 'tail'} ${Math.abs(c.head)} kt, cross ${Math.abs(c.cross)} kt from the ${c.cross >= 0 ? 'right' : 'left'}` : '--'}</td></tr>
+      <tr><td>Transition</td><td>${s.transAlt ? `altitude ${s.transAlt} ft` : '--'}${s.transLevel ? `, level ${s.transLevel} ft` : ''}</td></tr>
+      <tr><td>Weather</td><td>${w ? `<span class="cat ${w.category}">${w.category}</span> ${w.wind.vrb ? 'VRB' : String(w.wind.dir).padStart(3, '0')}/${w.wind.kt}${w.wind.gust ? 'G' + w.wind.gust : ''} kt, vis ${w.visSm ?? '--'} sm, ceiling ${w.ceiling ?? 'none'}` : 'no METAR'}</td></tr>
+      <tr><td>QNH</td><td>${w?.qnh ? `${w.qnh} hPa / ${w.inhg.toFixed(2)} inHg` : '--'}</td></tr></table>
+      ${w ? `<pre>${esc(w.raw || '')}${w.taf ? '\n\n' + esc(w.taf) : ''}</pre>` : ''}</div>`; };
+  $('brf').innerHTML = card('Departure', b.departure) + card('Arrival', b.arrival) +
+    `<div class="brf"><h3>Route<small>${esc(b.procedures.join(', ') || 'no SID/STAR in the plan')}</small></h3><table>
+      <tr><td>Cruise</td><td>${b.cruise ? 'FL' + Math.round(b.cruise / 100) : '--'}</td></tr><tr><td>Time en route</td><td>${b.enrouteMin ? `${Math.floor(b.enrouteMin / 60)} h ${String(b.enrouteMin % 60).padStart(2, '0')}` : '--'}</td></tr>
+      <tr><td>Alternate</td><td>${esc(b.alternate || '--')}</td></tr><tr><td>Cost index</td><td>${esc(b.costIndex ?? '--')}</td></tr>
+      <tr><td>Fuel (plan, ${esc(b.fuel?.units || '')})</td><td>ramp ${b.fuel?.ramp ?? '--'}, trip ${b.fuel?.trip ?? '--'}, reserve ${b.fuel?.reserve ?? '--'}, landing ${b.fuel?.landing ?? '--'}</td></tr></table></div>`;
+}
+$('brfBtn').onclick = drawBriefing;
+document.querySelector('.tabs button[data-v="vplan"]').addEventListener('click', () => { drawEfb(); drawBriefing(); });
 // Overhead: layout from the server, positions and lamps from the stream (s.ovh)
 const ovh = { layout: null, going: {} };
 fetch('/api/overhead/layout').then(r => r.ok ? r.json() : null).then(L => {
@@ -471,7 +519,7 @@ const mk = (host, label, key, cls = '') => { const b = document.createElement('b
 '123456789'.split('').forEach(c => mk('numk', c, c, 'round')); mk('numk', '.', 'period', 'round'); mk('numk', '0', '0', 'round'); mk('numk', '+/−', 'minus', 'round');
 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(c => mk('alphak', c, c)); mk('alphak', 'SP', 'SP'); mk('alphak', 'DEL', 'del'); mk('alphak', '/', 'slash'); mk('alphak', 'CLR', 'clr');
 const execBtn = document.querySelector('.ck2.exec');
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 // Merge Zibo layers char by char: inverse > magenta > green > large white > small white
 function layer(c, specs) {
   let out = '';

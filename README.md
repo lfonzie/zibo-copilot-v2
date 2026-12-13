@@ -56,7 +56,7 @@ For the CDU mirror, copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<
 | `foCallouts` | `copilot` | Who says 80 knots, V1, rotate and positive rate: `copilot`, `zibo` (the Zibo first officer voice) or `auto` (follows the Zibo setting) |
 | `accessFile` | `access-code.txt` | Pairing code for phones and tablets, created on first start (not in git) |
 
-Environment variables override the file: `ZC_HTTP_PORT`, `ZC_BIND`, `ZC_XP_HOST`, `ZC_XP_PORT`, `ZC_XP_DIR`, `ZC_SIMBRIEF_ID`, `ZC_VOICE`, `ZC_ACCESS_FILE`, `ZC_FO_CALLOUTS`, `ZC_FLIGHTS_DIR`, `ZC_CACHE_DIR`.
+Environment variables override the file: `ZC_HTTP_PORT`, `ZC_BIND`, `ZC_XP_HOST`, `ZC_XP_PORT`, `ZC_XP_DIR`, `ZC_SIMBRIEF_ID`, `ZC_VOICE`, `ZC_ACCESS_FILE`, `ZC_FO_CALLOUTS`, `ZC_FLIGHTS_DIR`, `ZC_CACHE_DIR`, `ZC_ROUTE_FILE` (where the last SimBrief plan is kept, default `<cacheDir>/route.json`).
 
 ## Phone or tablet
 
