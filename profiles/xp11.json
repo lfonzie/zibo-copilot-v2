@@ -1,0 +1,5 @@
+{
+  "_comment": "Overrides for X-Plane 11. Only list what differs from the base names in src/server.cjs. datarefs: key -> new dataref. commands: old command -> new command.",
+  "datarefs": {},
+  "commands": {}
+}

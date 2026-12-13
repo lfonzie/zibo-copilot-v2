@@ -1,7 +1,8 @@
-# Speaks each line received on stdin with an English Windows voice (used by server.cjs for callouts).
+# Speaks each line received on stdin with a Windows voice (used by src/voice.cjs for callouts).
+param([string]$Voice = 'Microsoft David Desktop')
 Add-Type -AssemblyName System.Speech
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-try { $s.SelectVoice('Microsoft David Desktop') } catch { }
+if ($Voice) { try { $s.SelectVoice($Voice) } catch { } }
 $s.Rate = 1
 while ($true) {
   $line = [Console]::In.ReadLine()

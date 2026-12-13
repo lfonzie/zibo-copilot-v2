@@ -1,20 +1,91 @@
-# Zibo Copilot (private backup)
+# Zibo Copilot
 
-Copilot app and tools for X-Plane 11.55 with the Zibo 737-800 (4.00), running on this PC.
+An open source first officer for the **Zibo 737-800** in **X-Plane 11 and X-Plane 12**.
+It runs next to the simulator and gives you a web app (desktop, tablet or phone) with:
 
-## copiloto/
+- moving map with vertical profile and your SimBrief route
+- voice or typed commands in standard 737 phraseology ("flaps five", "gear up", "heading two seven zero", "LNAV"...), each read back and checked against the cockpit
+- checklists verified against the actual Zibo switches, and copilot flows
+- pilot monitoring callouts (eighty knots, V1, rotate, positive rate, speedbrakes, sixty knots) and approach stability monitoring
+- CDU mirror and keypad, MCP panel
+- SimBrief import straight into the Zibo FMC (`RTE > CO ROUTE`) and METAR/TAF
+- flight log saved as GPX after each landing
 
-* `server.cjs`: Node server on http://localhost:8790. Talks to X-Plane over UDP 49000 (RREF, CMND, DREF), runs checklists verified against the Zibo switches, copilot flows, PM callouts (takeoff and approach), MCP and CDU bridges, SimBrief and METAR, flight track and GPX logbook (`voos/`, not in git).
-* `public/index.html`: the app (map with vertical profile, CDU, MCP, checklists, plan). Works on desktop and phone.
-* `voz-pc.ps1`: offline Windows voice recognition (hold Right Ctrl or say "copilot ...").
-* `tts.ps1`: Windows TTS for the copilot voice.
-* `xlua-copilot_cdu.lua`: read-only xlua helper. Copy to `Aircraft/B737-800X/plugins/xlua/scripts/copilot_cdu/copilot_cdu.lua` after every Zibo update (publishes CDU line lengths; without it the CDU mirror shows garbage).
-* `Iniciar-Voo.cmd`: starts server, X-Plane, voice listener and the page.
+> Português: veja [README.pt-BR.md](README.pt-BR.md).
 
-## ferramentas/
+## How it works
 
-* `xpudp.cjs`: read datarefs, send commands, load aircraft over UDP.
-* `simbrief-para-zibo.ps1`: downloads the latest SimBrief plan into `Output/FMS plans`.
-* `atualizar-airac-faa.ps1`, `fundir-navdata-faa.cjs`, `verificar-navdata.cjs`, `relabelar-ciclo.cjs`, `testar-customdata.ps1`: US nav data from the public FAA CIFP merged with the 1802 world base (X-Plane 11 only accepts the 1802 label).
+The copilot is a small Node.js server that talks to X-Plane over the official UDP interface (port 49000: RREF, CMND, DREF). The UDP interface is the same in X-Plane 11 and 12, so **no X-Plane plugin is needed** and nothing is installed inside the simulator except one optional read-only xlua helper for the CDU mirror.
 
-Not included: X-Plane, the Zibo, Laminar convert424toxplane, FAA and Navigraph data.
+```
+X-Plane 11/12 + Zibo  <-- UDP 49000 -->  src/server.cjs  <-- HTTP 8790 -->  browser (PC, tablet, phone)
+```
+
+Design rule: **the copilot never acts by itself.** It only acts on your command; callouts are speech only. No AI decides cockpit actions, no paid APIs.
+
+## Requirements
+
+- X-Plane 11.55 or X-Plane 12 with the [Zibo 737-800 mod](https://forums.x-plane.org/index.php?/forums/forum/384-zibo-b738-800-modified/) for that version
+- [Node.js](https://nodejs.org) 18 or newer
+- Windows, macOS or Linux
+
+## Quick start
+
+```bash
+git clone <this repository>
+cd zibo-copilot
+cp config.example.json config.json   # then edit it
+npm start
+```
+
+Open http://localhost:8790 and load the Zibo in X-Plane.
+
+For the CDU mirror, copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<your Zibo folder>/plugins/xlua/scripts/` (again after each Zibo update).
+
+## Settings (`config.json`)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `httpPort` | `8790` | Port of the web app |
+| `bindAddress` | `127.0.0.1` | Use `0.0.0.0` to open the app from a phone on your home network (allow the port in your firewall) |
+| `xplane.host` / `xplane.port` | `127.0.0.1` / `49000` | Where X-Plane listens for UDP |
+| `xplane.dir` | auto | X-Plane folder (for SimBrief plans). Auto-detect looks for X-Plane 12 first, then 11 |
+| `simbrief.pilotId` | empty | Your SimBrief Pilot ID (Account > Pilot ID) |
+| `voice.backend` | `auto` | `windows`, `macos`, `linux` (espeak-ng), `browser`, or `none` |
+
+Environment variables override the file: `ZC_HTTP_PORT`, `ZC_BIND`, `ZC_XP_HOST`, `ZC_XP_PORT`, `ZC_XP_DIR`, `ZC_SIMBRIEF_ID`, `ZC_VOICE`.
+
+## Voice
+
+- **Callouts (copilot speaking):** system voice on Windows, macOS and Linux, or the browser voice.
+- **Your commands:** push-to-talk button in the app (browser speech recognition), or on Windows the offline listener `scripts/windows/voice-ptt.ps1` (hold Right Ctrl, works with X-Plane full screen).
+- On iPhone/iPad, Safari only allows the microphone on HTTPS pages, so phone voice needs a local certificate (planned).
+
+## X-Plane 11 and 12
+
+See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). The copilot reads the X-Plane version when it connects and applies `profiles/xp11.json` or `profiles/xp12.json`, where any renamed Zibo datarefs or commands are mapped.
+
+## Project layout
+
+```
+src/            server, config, X-Plane version compatibility, voice
+public/         the web app (single page)
+profiles/       per X-Plane version dataref/command overrides
+aircraft/xlua/  optional read-only xlua helper for the CDU mirror
+scripts/windows start script, Windows voice in/out
+tools/          xpudp.cjs (read datarefs, send commands from the terminal)
+tools/xp11-navdata  optional: US nav data from the public FAA CIFP for X-Plane 11
+test/           unit tests (npm test)
+```
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), especially the part about testing in the simulator.
+
+## Disclaimer
+
+For flight simulation only. Not affiliated with the Zibo mod team, Laminar Research, Boeing or SimBrief. This repository does not include X-Plane, the Zibo aircraft or any navigation data.
+
+## License
+
+[MIT](LICENSE)

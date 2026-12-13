@@ -1,4 +1,4 @@
--- Copilot app helper (C:\X-Plane-tools\copiloto). Read-only: publishes the length of each FMC1 CDU line,
+-- Zibo Copilot helper. Read-only: publishes the length of each FMC1 CDU line,
 -- because the Zibo does not pad short lines and UDP RREF returns garbage past the end of a string.
 -- Order matches CDU_LINES in server.cjs. Safe to delete this folder.
 cp_len = create_dataref("copilot/fmc1/len", "array[47]")

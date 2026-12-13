@@ -434,6 +434,7 @@ es.onmessage = (e) => {
   if ($('vcdu').classList.contains('on')) { renderCdu(s.cdu); renderAnnun(s); }
   if ($('vmcp').classList.contains('on')) renderMcp(s);
   renderFma(s); lastState = s;
+  speakNew(s);
   $('log').innerHTML = (s.events || []).slice().reverse().map(ev => `<div class="${ev.kind}">${new Date(ev.t).toLocaleTimeString('en-GB')} ${ev.kind === 'say' ? '▸' : ev.kind === 'heard' ? '◂' : '•'} ${esc(ev.text)}</div>`).join('');
 };
 
@@ -468,6 +469,14 @@ async function runCk(text) {
 }
 
 // voice (en-US, push to talk)
+// Browser voice: used when the server has no system voice (config voice.backend = "browser")
+let lastSaid = Date.now();
+function speakNew(s) {
+  if (s.voiceBackend !== 'browser' || !window.speechSynthesis) return;
+  for (const ev of (s.events || [])) if (ev.kind === 'say' && ev.t > lastSaid) {
+    lastSaid = ev.t; const u = new SpeechSynthesisUtterance(ev.text); u.lang = 'en-US'; speechSynthesis.speak(u);
+  }
+}
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition, ptt = $('ptt');
 const PTT_IDLE = matchMedia('(pointer: coarse)').matches ? 'Hold to talk' : 'Hold to talk (or Space)'; ptt.textContent = PTT_IDLE;
 if (!SR) { ptt.textContent = 'Voice needs Chrome/Edge on the PC (HTTPS on phones)'; ptt.disabled = true; }

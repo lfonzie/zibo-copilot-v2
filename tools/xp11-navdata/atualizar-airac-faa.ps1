@@ -1,10 +1,10 @@
 # Updates the US part of the X-Plane 11 nav data from the free FAA CIFP (every 28 days).
 # Downloads the current CIFP, converts it with Laminar convert424toxplane11, merges with the 1802 world base,
-# validates procedure references and installs into C:\X-Plane 11\Custom Data (X-Plane must be closed).
+# validates procedure references and installs into <X-Plane 11>\Custom Data (X-Plane must be closed).
 # Usage: powershell -ExecutionPolicy Bypass -File atualizar-airac-faa.ps1 [-Data 2026-12-24]
-param([datetime]$Data = (Get-Date))
+param([datetime]$Data = (Get-Date), [string]$XPlane = 'C:\X-Plane 11', [string]$Work = (Join-Path $env:LOCALAPPDATA 'zibo-copilot\navdata'))
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
-$raiz = 'C:\X-Plane-tools'; $xp = 'C:\X-Plane 11'
+$raiz = $Work; $xp = $XPlane; New-Item -ItemType Directory -Force $raiz | Out-Null
 if (Get-Process X-Plane -ErrorAction SilentlyContinue) { throw 'Close X-Plane first.' }
 # FAA 28-day cycles anchored on 2026-11-26 (cycle 2612).
 $ancora = [datetime]'2026-11-26'

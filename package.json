@@ -1,0 +1,15 @@
+{
+  "name": "zibo-copilot",
+  "version": "0.1.0",
+  "description": "Open source first officer for the Zibo 737-800 in X-Plane 11 and 12: moving map, voice commands, checklists, flows, PM callouts, CDU mirror and SimBrief.",
+  "license": "MIT",
+  "private": true,
+  "main": "src/server.cjs",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/server.cjs",
+    "test": "node --test",
+    "check": "node --check src/server.cjs && node --check src/config.cjs && node --check src/compat.cjs && node --check src/voice.cjs && node --check tools/xpudp.cjs"
+  },
+  "keywords": ["x-plane", "x-plane-11", "x-plane-12", "zibo", "737", "copilot", "flight-simulator"]
+}

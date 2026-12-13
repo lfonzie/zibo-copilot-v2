@@ -1,0 +1,64 @@
+// Configuration: defaults < config.json (next to package.json, not in git) < environment variables.
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+
+const ROOT = path.join(__dirname, "..");
+
+const DEFAULTS = {
+  httpPort: 8790,
+  // 127.0.0.1 = only this computer. Set "0.0.0.0" to open the app from a phone or tablet on your home network.
+  bindAddress: "127.0.0.1",
+  xplane: {
+    host: "127.0.0.1",
+    port: 49000,
+    // X-Plane install folder. Empty = auto-detect (see candidateXPlaneDirs).
+    dir: "",
+  },
+  simbrief: { pilotId: "" },
+  // auto | windows | macos | linux | browser | none
+  voice: { backend: "auto", windowsVoice: "Microsoft David Desktop" },
+  flightsDir: path.join(ROOT, "flights"),
+};
+
+function deepMerge(a, b) {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b || {})) {
+    out[k] = v && typeof v === "object" && !Array.isArray(v) && typeof a[k] === "object" ? deepMerge(a[k], v) : v;
+  }
+  return out;
+}
+
+function candidateXPlaneDirs(platform = process.platform, home = os.homedir()) {
+  if (platform === "win32") return ["C:\\X-Plane 12", "C:\\X-Plane 11", "D:\\X-Plane 12", "D:\\X-Plane 11", path.join(home, "Desktop", "X-Plane 12"), path.join(home, "Desktop", "X-Plane 11")];
+  if (platform === "darwin") return [path.join(home, "X-Plane 12"), path.join(home, "X-Plane 11"), path.join(home, "Desktop", "X-Plane 12"), path.join(home, "Desktop", "X-Plane 11"), "/Applications/X-Plane 12", "/Applications/X-Plane 11"];
+  return [path.join(home, "X-Plane 12"), path.join(home, "X-Plane 11"), path.join(home, ".steam", "steam", "steamapps", "common", "X-Plane 12"), path.join(home, ".steam", "steam", "steamapps", "common", "X-Plane 11")];
+}
+
+function detectXPlaneDir(exists = fs.existsSync, platform, home) {
+  return candidateXPlaneDirs(platform, home).find((d) => exists(path.join(d, "Output"))) || "";
+}
+
+function fromEnv(env) {
+  const o = {};
+  if (env.ZC_HTTP_PORT) o.httpPort = Number(env.ZC_HTTP_PORT);
+  if (env.ZC_BIND) o.bindAddress = env.ZC_BIND;
+  if (env.ZC_XP_HOST || env.ZC_XP_PORT || env.ZC_XP_DIR) o.xplane = {
+    ...(env.ZC_XP_HOST && { host: env.ZC_XP_HOST }),
+    ...(env.ZC_XP_PORT && { port: Number(env.ZC_XP_PORT) }),
+    ...(env.ZC_XP_DIR && { dir: env.ZC_XP_DIR }),
+  };
+  if (env.ZC_SIMBRIEF_ID) o.simbrief = { pilotId: env.ZC_SIMBRIEF_ID };
+  if (env.ZC_VOICE) o.voice = { backend: env.ZC_VOICE };
+  return o;
+}
+
+function loadConfig({ file = path.join(ROOT, "config.json"), env = process.env, exists = fs.existsSync } = {}) {
+  let user = {};
+  if (exists(file)) user = JSON.parse(fs.readFileSync(file, "utf8"));
+  const cfg = deepMerge(deepMerge(DEFAULTS, user), fromEnv(env));
+  if (!cfg.xplane.dir) cfg.xplane.dir = detectXPlaneDir(exists);
+  return cfg;
+}
+
+module.exports = { DEFAULTS, loadConfig, deepMerge, candidateXPlaneDirs, detectXPlaneDir, fromEnv, ROOT };

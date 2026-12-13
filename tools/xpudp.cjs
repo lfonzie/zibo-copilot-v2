@@ -1,4 +1,4 @@
-// Fala com o X-Plane 11 pela interface UDP oficial (porta 49000, só nesta máquina).
+// Fala com o X-Plane 11 ou 12 pela interface UDP oficial (porta 49000, só nesta máquina).
 // Uso:
 //   node xpudp.cjs ler <dataref> [<dataref>...]          lê valores (RREF), uma vez
 //   node xpudp.cjs fps [segundos]                         média de FPS (frame_rate_period)

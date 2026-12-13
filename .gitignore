@@ -1,9 +1,6 @@
-# Backup only of the code: installers, aircraft, nav data and logs stay out.
-/*
-!/.gitignore
-!/README.md
-!/copiloto/
-!/ferramentas/
-*.bak*
-copiloto/voos/
 node_modules/
+config.json
+flights/
+*.bak*
+.DS_Store
+Thumbs.db

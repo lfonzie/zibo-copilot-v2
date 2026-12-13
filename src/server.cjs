@@ -1,16 +1,22 @@
-// X-Plane Copilot v2 (Zibo 737-800X, X-Plane 11): UDP 49000 <-> web app on http://localhost:8790
+// Zibo Copilot (Zibo 737-800X, X-Plane 11 and 12): UDP 49000 <-> web app on http://localhost:8790
 // Features: live state, moving map, English voice/typed commands, Zibo CDU mirror + keypad,
-// verified checklists, copilot flows, PM callouts and monitoring (Windows TTS), SimBrief, METAR.
+// verified checklists, copilot flows, PM callouts and monitoring, SimBrief, METAR.
+// Settings: config.json (see config.example.json). Compatibility: src/compat.cjs and profiles/.
 const http = require("node:http");
 const dgram = require("node:dgram");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { loadConfig } = require("./config.cjs");
+const compat = require("./compat.cjs");
+const { createVoice } = require("./voice.cjs");
 
-const PORT = 8790;
-const XP = { host: "127.0.0.1", port: 49000 };
-const XP_DIR = "C:\\X-Plane 11";
-const PILOT_ID = (() => { try { return fs.readFileSync(path.join(__dirname, "..", "ferramentas", "simbrief-usuario.txt"), "utf8").trim(); } catch { return ""; } })();
+const CFG = loadConfig();
+const PORT = CFG.httpPort;
+const XP = { host: CFG.xplane.host, port: CFG.xplane.port };
+const XP_DIR = CFG.xplane.dir;
+const PILOT_ID = String(CFG.simbrief.pilotId || "").trim();
+const voice = createVoice(CFG.voice);
+let profile = { datarefs: {}, commands: {} }; let simMajor = null;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- UDP ----------
@@ -23,10 +29,11 @@ const send = (buf) => sock.send(buf, XP.port, XP.host);
 // Subscriptions go out paced (40 packets every 15 ms): ~1300 RREF packets sent at once lose some on the local UDP buffer
 const subQueue = []; let subTimer = null;
 const sendPaced = (buf) => { subQueue.push(buf); if (!subTimer) subTimer = setInterval(() => { for (let i = 0; i < 40 && subQueue.length; i++) send(subQueue.shift()); if (!subQueue.length) { clearInterval(subTimer); subTimer = null; } }, 15); };
-const cmd = (c) => send(Buffer.concat([cab("CMND"), Buffer.from(c, "latin1")]));
+const cmd = (c) => send(Buffer.concat([cab("CMND"), Buffer.from(compat.mapCommand(c, profile), "latin1")]));
 const setRef = (r, v) => send(Buffer.concat([cab("DREF"), f32(v), str(r, 500)]));
 
-const REFS = {
+const BASE_REFS = {
+  simVersion: compat.VERSION_DATAREF,
   // MCP (Zibo): lights from 738_cockpit_ind.obj, values from the dial datarefs
   apN1: "laminar/B738/autopilot/n1_status1", apSpeed: "laminar/B738/autopilot/speed_status1", apVnav: "laminar/B738/autopilot/vnav_status2",
   apLvlChg: "laminar/B738/autopilot/lvl_chg_status", apHdgSel: "laminar/B738/autopilot/hdg_sel_status", apLnav: "laminar/B738/autopilot/lnav_status2",
@@ -68,7 +75,8 @@ const REFS = {
   gearZibo: "laminar/B738/controls/gear_handle_down",                         // 0 UP, 0.5 OFF, 1 DOWN
   paused: "sim/time/paused", framePeriod: "sim/time/framerate_period",
 };
-const keys = Object.keys(REFS);
+let REFS = { ...BASE_REFS };
+const keys = Object.keys(BASE_REFS);
 // CDU text lines (24 chars each), read as byte arrays
 // Zibo CDU layers: L white large, S white small, G green, M magenta, I inverse, X small label row, LX large on label row, C title centre
 const CDU_LINES = ["Line00_L", "Line00_S", "Line00_G", "Line00_M", "Line00_I", "Line00_C"];
@@ -94,7 +102,19 @@ sock.on("message", (m) => {
     else { const k = keys[idx]; if (k) state[k] = v; }
   }
   state.connected = true; state.lastUpdate = Date.now();
+  checkSimVersion();
 });
+// When the sim version is known, apply profiles/xp<major>.json and re-subscribe the datarefs it renames
+function checkSimVersion() {
+  const major = compat.majorFromInternal(state.simVersion);
+  if (!major || major === simMajor) return;
+  simMajor = major; profile = compat.loadProfile(major);
+  const next = compat.applyProfile(BASE_REFS, profile);
+  keys.forEach((k, i) => { if (next[k] !== REFS[k]) { sendPaced(Buffer.concat([cab("RREF"), i32(0), i32(i), str(REFS[k], 400)])); sendPaced(Buffer.concat([cab("RREF"), i32(10), i32(i), str(next[k], 400)])); } });
+  REFS = next;
+  if (!compat.SUPPORTED.includes(major)) log("info", `X-Plane ${major} is not tested; use X-Plane 11 or 12`);
+  log("info", `X-Plane ${compat.describeVersion(state.simVersion)} detected`);
+}
 const subscribeLen = () => CDU_LINES.forEach((l, li) => sendPaced(Buffer.concat([cab("RREF"), i32(4), i32(LEN_BASE + li), str(`copilot/fmc1/len[${li}]`, 400)])));
 sock.bind(0, () => { subscribe(true); setInterval(() => {
   if (Date.now() - state.lastUpdate > 3000) { state.connected = false; subscribe(true); }
@@ -104,12 +124,10 @@ const cduHelper = () => cduLen.some((n) => n > 0);
 const cduText = () => Object.fromEntries(CDU_LINES.map((l, li) => [l, cduBytes[l].map((b, c) => (cduHelper() && c >= cduLen[li]) ? " " : (b >= 32 && b < 127 ? String.fromCharCode(b) : b === 0 ? " " : "*")).join("")]));
 
 // ---------- Speech ----------
-let tts = null;
 const events = [];
 function log(kind, text) { events.push({ t: Date.now(), kind, text }); if (events.length > 60) events.shift(); }
 function say(text) {
-  if (!tts || tts.exitCode !== null) tts = spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "tts.ps1")], { stdio: ["pipe", "ignore", "ignore"] });
-  tts.stdin.write(text.replace(/[\r\n]/g, " ") + "\n"); log("say", text);
+  voice.speak(text); log("say", text);
 }
 
 // ---------- Helpers ----------
@@ -351,10 +369,10 @@ function trackGpx() {
   const pts = track.map(([la, lo, alt, ts]) => `<trkpt lat="${la}" lon="${lo}"><ele>${Math.round(alt * 0.3048)}</ele>${ts ? `<time>${new Date(ts * 1000).toISOString()}</time>` : ""}</trkpt>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Zibo Copilot" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${name}</name><trkseg>\n${pts}\n</trkseg></trk>\n</gpx>\n`;
 }
-// Logbook: after each landing the flight is saved to copiloto\voos\<date>_<route>.gpx
+// Logbook: after each landing the flight is saved to flights/<date>_<route>.gpx (folder set in config.json)
 function saveFlight() {
   if (track.length < 10) return;
-  const dir = path.join(__dirname, "voos"); fs.mkdirSync(dir, { recursive: true });
+  const dir = CFG.flightsDir; fs.mkdirSync(dir, { recursive: true });
   const d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`;
   const file = path.join(dir, `${stamp}_${route ? route.orig + route.dest : "voo"}.gpx`);
   fs.writeFileSync(file, trackGpx()); flightSaved = true; log("info", `Flight saved: ${path.basename(file)}`);
@@ -460,11 +478,12 @@ setInterval(() => {
 // ---------- SimBrief and METAR ----------
 let route = null;
 async function fetchSimbrief() {
-  if (!PILOT_ID) throw new Error("No SimBrief Pilot ID saved");
+  if (!PILOT_ID) throw new Error("No SimBrief Pilot ID: set simbrief.pilotId in config.json");
+  if (!XP_DIR) throw new Error("X-Plane folder not found: set xplane.dir in config.json");
   const j = await (await fetch(`https://www.simbrief.com/api/xml.fetcher.php?userid=${PILOT_ID}&json=1`)).json();
   if (j.fetch?.status !== "Success") throw new Error(j.fetch?.status || "SimBrief error");
   const orig = j.origin.icao_code, dest = j.destination.icao_code, name = orig + dest;
-  const plans = path.join(XP_DIR, "Output", "FMS plans");
+  const plans = path.join(XP_DIR, "Output", "FMS plans"); fs.mkdirSync(plans, { recursive: true });
   const xpe = j.fms_downloads.xpe?.link;
   if (xpe) fs.writeFileSync(path.join(plans, name + ".fms"), Buffer.from(await (await fetch(j.fms_downloads.directory + xpe)).arrayBuffer()));
   fs.writeFileSync(path.join(plans, name + ".xml"), await (await fetch(`https://www.simbrief.com/api/xml.fetcher.php?userid=${PILOT_ID}`)).text());
@@ -486,7 +505,7 @@ async function metar(ids) {
 }
 
 // ---------- HTTP ----------
-const PUB = path.join(__dirname, "public");
+const PUB = path.join(__dirname, "..", "public");
 const json = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
 const body = async (req) => { let b = ""; for await (const c of req) b += c; return JSON.parse(b || "{}"); };
 http.createServer(async (req, res) => {
@@ -495,7 +514,7 @@ http.createServer(async (req, res) => {
     if (url.pathname === "/api/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       const iv = setInterval(() => res.write(`data: ${JSON.stringify({ ...state, fps: state.framePeriod ? 1 / state.framePeriod : 0, flaps: flapsNow(),
-        autobrakeTxt: AUTOBRAKE[Math.round(state.autobrake ?? 1)], xpdrTxt: XPDR[Math.round(state.xpdrPos ?? 1)], cdu: cduText(), events: events.slice(-10) })}\n\n`), 250);
+        autobrakeTxt: AUTOBRAKE[Math.round(state.autobrake ?? 1)], xpdrTxt: XPDR[Math.round(state.xpdrPos ?? 1)], cdu: cduText(), events: events.slice(-10), simVersionTxt: compat.describeVersion(state.simVersion), voiceBackend: voice.backend })}\n\n`), 250);
       req.on("close", () => clearInterval(iv)); return;
     }
     if (url.pathname === "/api/cmd" && req.method === "POST") return json(res, 200, await runCommand((await body(req)).text));
@@ -516,4 +535,7 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { "content-type": f.endsWith(".html") ? "text/html; charset=utf-8" : "application/octet-stream" });
     fs.createReadStream(f).pipe(res);
   } catch (e) { json(res, 500, { ok: false, text: e.message }); }
-}).listen(PORT, "0.0.0.0", () => console.log(`Copilot on http://localhost:${PORT}`));
+}).listen(PORT, CFG.bindAddress, () => {
+  console.log(`Zibo Copilot on http://localhost:${PORT}  (listening on ${CFG.bindAddress})`);
+  console.log(`X-Plane UDP ${XP.host}:${XP.port} | X-Plane folder: ${XP_DIR || "not found (set xplane.dir)"} | voice: ${voice.backend}`);
+});
