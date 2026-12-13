@@ -115,6 +115,15 @@ const BASE_REFS = {
   winLF: "laminar/B738/ice/window_heat_l_fwd_pos", winLS: "laminar/B738/ice/window_heat_l_side_pos",
   winRF: "laminar/B738/ice/window_heat_r_fwd_pos", winRS: "laminar/B738/ice/window_heat_r_side_pos",
 };
+// overhead panel datarefs and annunciators (src/lib/overhead.cjs), added to the base list so profiles can rename them;
+// a dataref already subscribed under another name is not subscribed again: its value is copied to the alias
+const OVH = require("./lib/overhead.cjs");
+const ALIAS = {};
+for (const [k, v] of Object.entries(OVH.REFS)) {
+  if (k in BASE_REFS) continue;
+  const owner = Object.keys(BASE_REFS).find((x) => BASE_REFS[x] === v);
+  if (owner) (ALIAS[owner] ??= []).push(k); else BASE_REFS[k] = v;
+}
 let REFS = { ...BASE_REFS };
 const keys = Object.keys(BASE_REFS);
 const warnDuplicates = (refs) => { const seen = new Map(); for (const k of keys) { if (seen.has(refs[k])) console.warn(`Dataref subscribed twice: ${refs[k]} (${seen.get(refs[k])}, ${k})`); seen.set(refs[k], k); } };
@@ -141,7 +150,7 @@ sock.on("message", (m) => {
     const idx = m.readInt32LE(o), v = m.readFloatLE(o + 4);
     if (idx >= CDU_BASE) { const j = idx - CDU_BASE; const l = CDU_LINES[Math.floor(j / 24)]; if (l) cduBytes[l][j % 24] = v; }
     else if (idx >= LEN_BASE) { if (idx - LEN_BASE < cduLen.length) cduLen[idx - LEN_BASE] = v; }
-    else { const k = keys[idx]; if (k) state[k] = v; }
+    else { const k = keys[idx]; if (k) { state[k] = v; if (ALIAS[k]) for (const a of ALIAS[k]) state[a] = v; } }
   }
   state.connected = true; state.lastUpdate = Date.now();
   checkSimVersion();
@@ -362,6 +371,11 @@ async function runCommand(raw, quiet = false, token = { cancelled: false }) {
     cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn");
     const ok = await until(() => state.apu >= 1); return r(ok ? "APU starting" : "APU start not confirmed", ok);
   }
+  // APU switch 0 OFF, 1 ON, 2 START (spring back to ON); "dn" moves towards START (B738.zz.sim_cockpit.lua reads it)
+  if (/^(apu off|apu stop|stop (the )?apu|shut ?down (the )?apu)$/.test(t)) {
+    const ok = await stepTo("apuSwitch", 0, "laminar/B738/spring_toggle_switch/APU_start_pos_dn", "laminar/B738/spring_toggle_switch/APU_start_pos_up", 3);
+    return r(ok ? "APU off" : "APU switch not confirmed", ok);
+  }
   // ---- overhead (Zibo commands from b738_cockpit.obj; positions verified after each step) ----
   const twoOn = async (keys, want, cmds) => { for (let i = 0; i < keys.length; i++) if ((state[keys[i]] >= 0.5) !== want) cmd(cmds[i]); for (let i = 0; i < 10 && !keys.every((k) => (state[k] >= 0.5) === want); i++) await wait(150); return keys.every((k) => (state[k] >= 0.5) === want); };
   const onOffWord = (w) => (/^(on|auto)$/.test(w) ? true : /^off$/.test(w) ? false : null);
@@ -410,6 +424,32 @@ async function runCommand(raw, quiet = false, token = { cancelled: false }) {
   if ((m = t.match(/^(?:fmc|cdu) (?:type )?(.+)$/))) { await cduType(m[1].toUpperCase().replace(/ /g, "")); return r("Typed", true); }
   for (const [re, c, readback] of SIMPLE) if (re.test(t)) { cmd(c); return r(readback, true); }
   return r("Say again", false);
+}
+
+// ---------- Overhead panel from the app (lib/overhead.cjs): one switch at a time, confirmed by its position or lamp ----------
+async function setSwitch(id, target) {
+  const sw = OVH.SWITCHES[id], why = OVH.refuse(id, target, state);
+  if (why) return { ok: false, text: why };
+  const name = `${sw.label} ${sw.pos?.[target] ?? sw.action}`;
+  const at = () => OVH.position(sw, state, { landingOn });
+  const done = (ok) => ({ ok, text: ok ? name : `${name} not confirmed` });
+  switch (sw.kind) {
+    case "toggle": if (at() !== target) cmd(sw.cmd); for (let i = 0; i < 10 && at() !== target; i++) await wait(150); return done(at() === target);
+    case "dref": setRef(REFS[sw.key], target); for (let i = 0; i < 10 && at() !== target; i++) await wait(150); return done(at() === target);
+    case "updn": return done(await stepToSafe(sw.key, target, sw.up, sw.dn));
+    case "knob": return done(await stepTo(sw.key, target, sw.pos1, sw.neg, 4));
+    case "moment": {
+      // spring switch with its own OFF BUS lamp (GEN 1/2): sent only while that lamp is lit, so a generator already on
+      // the bus is not cycled; switches without a lamp (GRD PWR, APU GEN) are sent and reported as sent
+      if (sw.lamp && !(state["lamp_" + sw.lamp] > 0.5)) return { ok: true, text: `${sw.label} already on bus` };
+      cmd(sw.cmd);
+      if (!sw.lamp) return { ok: true, text: `${name}, sent` };
+      for (let i = 0; i < 12 && state["lamp_" + sw.lamp] > 0.5; i++) await wait(150);
+      return done(!(state["lamp_" + sw.lamp] > 0.5));
+    }
+    case "phrase": { const ph = sw.phrases[String(sw.values ? sw.values[target] : target)]; return ph ? runCommand(ph, true) : { ok: false, text: "Not available" }; }
+    default: return { ok: false, text: "Not available" };
+  }
 }
 
 // ---------- CDU ----------
@@ -697,13 +737,20 @@ http.createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       const iv = setInterval(() => res.write(`data: ${JSON.stringify({ ...state, fps: state.framePeriod ? 1 / state.framePeriod : 0, flaps: flapsNow(),
         fma: seenNonZero(state, ["pfdSpd", "pfdHdg", "pfdAlt"]) ? fma(state) : null, gear: gearReal(), flapsReal: flapsReal(),
-        phase: co.phase, phaseLabel: PHASE_LABEL[co.phase], suggest: PHASE_SUGGEST[co.phase],
+        phase: co.phase, phaseLabel: PHASE_LABEL[co.phase], suggest: PHASE_SUGGEST[co.phase], ovh: OVH.view(state, { landingOn }),
         autobrakeTxt: AUTOBRAKE[Math.round(state.autobrake ?? 1)], xpdrTxt: XPDR[Math.round(state.xpdrPos ?? 1)], cdu: cduText(), events: events.slice(-10), simVersionTxt: compat.describeVersion(state.simVersion), voiceBackend: voice.backend })}\n\n`), 250);
       req.on("close", () => clearInterval(iv)); return;
     }
     if (url.pathname === "/api/cmd" && req.method === "POST") return json(res, 200, await handleCommand((await body(req)).text));
-    if ((url.pathname === "/api/cdu" || url.pathname === "/api/mcp") && req.method === "POST" && !fresh()) return json(res, 503, { ok: false, text: "No data from the simulator" });
+    if (url.pathname === "/api/overhead/layout") return json(res, 200, OVH.layout());
+    if ((url.pathname === "/api/cdu" || url.pathname === "/api/mcp" || url.pathname === "/api/overhead") && req.method === "POST" && !fresh()) return json(res, 503, { ok: false, text: "No data from the simulator" });
     if (url.pathname === "/api/cdu" && req.method === "POST") { const b = await body(req); if (b.type) await cduType(String(b.type).toUpperCase()); else cduKey(b.key); return json(res, 200, { ok: true }); }
+    if (url.pathname === "/api/overhead" && req.method === "POST") {
+      // like voice commands: refused at once during a checklist or flow, never queued to move a switch minutes later
+      if (ck.long) return json(res, 409, { ok: false, text: `Unable, ${ck.long} in progress`, busy: true });
+      const b = await body(req); const r = await queue.run(() => setSwitch(String(b.id), Number(b.to)), 10000);
+      if (r.text) log("info", `Overhead: ${r.text}`); return json(res, r.ok ? 200 : 409, r);
+    }
     if (url.pathname === "/api/mcp" && req.method === "POST") { const ok = mcpAction(await body(req)); return json(res, ok ? 200 : 400, { ok }); }
     if (url.pathname === "/api/simbrief" && req.method === "POST") return json(res, 200, await fetchSimbrief());
     if (url.pathname === "/api/route") return json(res, 200, route || {});

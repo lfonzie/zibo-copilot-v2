@@ -48,6 +48,9 @@ the MCP lights until then. Still, check that they move in X-Plane 12 with the Zi
 - `sim/aircraft/parts/acf_gear_deploy[0]` to `[2]` (gear down / in transit)
 - `sim/flightmodel2/wing/flap1_deg[0]` (flaps in transit)
 
+An overhead lamp that uses the same dataref as another key (for example `lamp_genOffBus1` and `genOffBus1`) is read
+under the first key only: to rename it for a version, rename that first key in the profile.
+
 ## How to verify a dataref in the sim
 
 With X-Plane running and the Zibo loaded:

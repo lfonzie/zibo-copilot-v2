@@ -23,7 +23,27 @@
   .fma small { font-size:10px; color:var(--dim); }
   .fma b { font:700 15px/1.2 var(--num); color:var(--green); letter-spacing:.02em; }
   .fma i { font:600 11px/1.2 var(--num); font-style:normal; color:#e8eef2; letter-spacing:.02em; min-height:13px; } /* armed modes: white, as on the PFD */
-  .fma b.off { color:#3c4954; } .fma b.cmd { color:var(--green); padding:0 4px; border:1.5px solid var(--green); border-radius:2px; align-self:flex-start; }
+  .fma b.off { color:#3c4954; }
+  /* Overhead: grey panels like the NG overhead; positions as segmented switches; lamps dark until lit */
+  .ovh { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
+  .ovh section { background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:10px 12px 12px; }
+  .ovh h3 { margin:0 0 8px; font:400 12px var(--ui); color:var(--dim); letter-spacing:.04em; }
+  .ovh .sws { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:8px 10px; }
+  .ovh .sw span { display:block; font-size:11px; color:var(--dim); margin-bottom:3px; }
+  .ovh .seg { display:flex; border:1px solid var(--line); border-radius:3px; overflow:hidden; }
+  .ovh .seg button { flex:1; min-width:0; padding:6px 2px; background:var(--raised); color:var(--dim); border:0; border-left:1px solid var(--line); font:700 11px var(--num); cursor:pointer; }
+  .ovh .seg button:first-child { border-left:0; }
+  .ovh .seg button.at { background:#e9edf1; color:#10161c; }
+  .ovh .seg button.going { outline:2px solid var(--cyan); outline-offset:-2px; color:var(--cyan); }
+  .ovh .seg button:disabled { opacity:.35; cursor:default; }
+  .ovh .seg button:focus-visible { outline:2px solid var(--cyan); outline-offset:-2px; }
+  .ovh .lamps { display:grid; grid-template-columns:repeat(auto-fill,minmax(88px,1fr)); gap:5px; margin-top:10px; }
+  .ovh .lamp { font:700 9px/1.15 var(--ui); text-align:center; padding:5px 3px; border-radius:2px; background:#11161b; color:#3a4651; border:1px solid #232c35; min-height:32px; display:flex; align-items:center; justify-content:center; }
+  .ovh .lamp.on.amber { background:#3a2a05; color:var(--amber); border-color:var(--amber); box-shadow:0 0 8px rgba(255,178,30,.35); }
+  .ovh .lamp.on.blue { background:#062a3a; color:#5fc8ff; border-color:#5fc8ff; box-shadow:0 0 8px rgba(95,200,255,.3); }
+  .ovh .lamp.on.green { background:#0b2e18; color:var(--green); border-color:var(--green); }
+  .ovh .vals { font:12px var(--num); color:var(--dim); margin-top:8px; }
+  .ovh .msg { grid-column:1 / -1; font-size:13px; color:var(--amber); min-height:18px; } .fma b.cmd { color:var(--green); padding:0 4px; border:1.5px solid var(--green); border-radius:2px; align-self:flex-start; }
   .data { display:flex; flex:1; overflow-x:auto; scrollbar-width:none; }
   .data::-webkit-scrollbar { display:none; }
   .cell { padding:5px 12px; border-left:1px solid #222c36; flex:1 0 auto; min-width:84px; }
@@ -185,7 +205,7 @@
     </div>
   </div>
   <div class="tabs" role="tablist">
-    <button class="on" data-v="vmap">Map</button><button data-v="vcdu">CDU</button><button data-v="vmcp">MCP</button><button data-v="vck">Checklists</button><button data-v="vplan">Plan</button><button data-v="vside" class="only-mobile">Copilot</button>
+    <button class="on" data-v="vmap">Map</button><button data-v="vcdu">CDU</button><button data-v="vmcp">MCP</button><button data-v="vovh">Overhead</button><button data-v="vck">Checklists</button><button data-v="vplan">Plan</button><button data-v="vside" class="only-mobile">Copilot</button>
   </div>
   <div class="main">
     <div style="min-height:0;position:relative">
@@ -219,6 +239,10 @@
           <div class="mcp-row" id="mcpBot"></div>
         </div>
         <div class="kbhelp">Tap a window to type a value (Enter sets it). ‹ › = one step, « » = ten steps. Lights mirror the Zibo MCP.</div>
+      </div></div>
+      <div id="vovh" class="view" style="height:100%"><div class="pane">
+        <div class="ovh" id="ovh"><div class="kbhelp">Loading the overhead…</div></div>
+        <div class="kbhelp">Tap a position to move the Zibo switch; it turns cyan while moving and settles on the position the sim reports. Lamps mirror the Zibo annunciators.</div>
       </div></div>
       <div id="vck" class="view" style="height:100%"><div class="pane">
         <h2>Checklist</h2><div class="row" id="cklist"></div>
@@ -311,6 +335,29 @@ let routeLine = null, routeMarks = null, follow = true;
 const setFollow = (v) => { follow = v; $('follow').classList.toggle('on', v); };
 map.on('dragstart', () => setFollow(false)); $('follow').onclick = () => setFollow(!follow);
 
+// Overhead: layout from the server, positions and lamps from the stream (s.ovh)
+const ovh = { layout: null, going: {} };
+fetch('/api/overhead/layout').then(r => r.ok ? r.json() : null).then(L => {
+  if (!L) return; ovh.layout = L;
+  const order = ['Electrical', 'APU', 'Fuel', 'Hydraulics', 'Air and bleed', 'Anti-ice', 'Engine start and IRS', 'Lights and signs'];
+  $('ovh').innerHTML = '<div class="msg" id="ovhMsg" role="status"></div>' + order.filter(p => L[p]).map(p => `<section aria-label="${esc(p)}"><h3>${esc(p.toUpperCase())}</h3>
+    <div class="sws">${L[p].switches.map(sw => `<div class="sw"><span>${esc(sw.label)}</span><div class="seg" data-sw="${sw.id}">${(sw.kind === 'moment' ? ['ON'] : sw.pos).map((lbl, i) =>
+      lbl === '' ? '' : `<button data-i="${i}" ${sw.kind === 'readonly' || (sw.kind !== 'moment' && !sw.allow.includes(i)) ? 'disabled' : ''} title="${esc(sw.note || '')}">${esc(lbl)}</button>`).join('')}</div></div>`).join('')}</div>
+    ${L[p].lamps.length ? `<div class="lamps">${L[p].lamps.map(l => `<div class="lamp ${l.color}" data-lamp="${l.id}">${esc(l.label)}</div>`).join('')}</div>` : ''}
+    ${p === 'Air and bleed' ? '<div class="vals" id="ovhPress">FLT ALT --- · LAND ALT ---</div>' : ''}</section>`).join('');
+  $('ovh').querySelectorAll('.seg button').forEach(b => b.onclick = async () => {
+    const id = b.parentElement.dataset.sw, to = Number(b.dataset.i); ovh.going[id] = to; b.classList.add('going');
+    const r = await post('/api/overhead', { id, to }).catch(() => ({ ok: false, text: 'No answer from the copilot' }));
+    delete ovh.going[id]; $('ovhMsg').textContent = r.ok ? '' : r.text || 'Not confirmed';
+  });
+});
+function renderOvh(o) {
+  if (!o || !ovh.layout) return;
+  document.querySelectorAll('#ovh .seg').forEach(seg => { const at = o.switches[seg.dataset.sw];
+    seg.querySelectorAll('button').forEach(b => { const i = Number(b.dataset.i); b.classList.toggle('at', at === i); b.classList.toggle('going', ovh.going[seg.dataset.sw] === i && at !== i); }); });
+  document.querySelectorAll('#ovh .lamp').forEach(l => l.classList.toggle('on', !!o.lamps[l.dataset.lamp]));
+  if ($('ovhPress')) $('ovhPress').textContent = `FLT ALT ${o.fltAlt ?? '---'} · LAND ALT ${o.landAlt ?? '---'}`;
+}
 // FMA: from the Zibo PFD mode datarefs (active in green, armed in white below); MCP lights as fallback
 function renderFma(s) {
   const on = (k) => (s[k] || 0) > 0.5;
@@ -454,7 +501,7 @@ es.onmessage = (e) => {
   if (dest) { const d = nm(ll, dest); $('cdist').textContent = `${fmt(d)} nm`; if (routeTotal) $('cprog').style.width = Math.max(0, Math.min(100, 100 * (1 - d / routeTotal))) + '%'; }
   if ($('vcdu').classList.contains('on')) { renderCdu(s.cdu); renderAnnun(s); }
   if ($('vmcp').classList.contains('on')) renderMcp(s);
-  renderFma(s); lastState = s;
+  renderFma(s); renderOvh(s.ovh); lastState = s;
   speakNew(s);
   $('log').innerHTML = (s.events || []).slice().reverse().map(ev => `<div class="${ev.kind}">${new Date(ev.t).toLocaleTimeString('en-GB')} ${ev.kind === 'say' ? '▸' : ev.kind === 'heard' ? '◂' : '•'} ${esc(ev.text)}</div>`).join('');
 };

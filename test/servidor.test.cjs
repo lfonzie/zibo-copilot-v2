@@ -243,6 +243,31 @@ test("copilot server against a fake X-Plane", async (t) => {
     assert.strictEqual((await fetch(`http://127.0.0.1:${port}/api/flights/99999`)).status, 404);
   });
 
+  await t.test("overhead from the app: moves and confirms, refuses unsafe positions, spring switch only when off bus", async () => {
+    const v = sim.values, post = async (id, to) => { const r = await fetch(`http://127.0.0.1:${port}/api/overhead`, { method: "POST", body: JSON.stringify({ id, to }) }); return { status: r.status, ...(await r.json()) }; };
+    v["laminar/B738/air/r_pack_pos"] = 0; await wait(300);
+    assert.deepStrictEqual(await post("packR", 2), { status: 200, ok: true, text: "R PACK HIGH" });
+    assert.strictEqual(v["laminar/B738/air/r_pack_pos"], 2);
+    assert.deepStrictEqual(await post("starter1", 0), { status: 409, ok: false, text: "ENG 1 START GRD is not allowed from the app" });
+    v["laminar/B738/annunciator/gen_off_bus1"] = 0; await wait(300);
+    const before = sim.received.cmnd.length;
+    assert.deepStrictEqual(await post("gen1", 0), { status: 200, ok: true, text: "GEN 1 already on bus" });
+    assert.strictEqual(sim.received.cmnd.length, before, "no command while the generator is on bus");
+    const s = await streamOnce(); assert.strictEqual(s.ovh.switches.packR, 2); assert.strictEqual(s.ovh.lamps.genOffBus1, 0);
+    const layout = await (await fetch(`http://127.0.0.1:${port}/api/overhead/layout`)).json();
+    assert.ok(layout["Air and bleed"].switches.length >= 9);
+    // a dataref shared by two keys (gen_off_bus1 is both genOffBus1 and lamp_genOffBus1) reaches both
+    v["laminar/B738/annunciator/gen_off_bus1"] = 1; await wait(400);
+    assert.strictEqual((await streamOnce()).ovh.lamps.genOffBus1, 1);
+    v["laminar/B738/annunciator/gen_off_bus1"] = 0;
+    // during a checklist a tap is refused at once instead of moving the switch after it
+    const list = cmd("before start checklist"); await wait(300);
+    const sent = sim.received.cmnd.length;
+    assert.deepStrictEqual(await post("packR", 1), { status: 409, ok: false, text: "Unable, checklist in progress", busy: true });
+    await cmd("cancel"); await list;
+    assert.ok(!sim.received.cmnd.slice(sent).some((c) => /pack/.test(c)));
+  });
+
   await t.test("no command goes out when the sim stops answering", async () => {
     sim.setSilent(true); await wait(2500);
     const before = sim.received.dref.length + sim.received.cmnd.length;

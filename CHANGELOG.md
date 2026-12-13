@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased: phase 4 on the open source layout (13/12/2026)
+
+* Phase 4 (old pull request #11: 737NG overhead panel in the app) moved into `src/lib/overhead.cjs`, `src/server.cjs`
+  and `public/index.html`. The overhead datarefs join the base list, so `profiles/xp12.json` can rename them too.
+* Fixed in review: a tap on the overhead during a checklist or flow waited in the queue and moved the switch when it
+  ended; it is now refused at once ("Unable, checklist in progress"). GRD PWR only on the ground with GRD POWER
+  AVAILABLE lit. APU GEN 1/2 are always sent on a tap (the shared APU GEN OFF BUS lamp made the second one answer
+  "already on bus" without sending it). The APU ON position is not offered (it was always refused).
+
 ## Unreleased: phase 3 on the open source layout (13/12/2026)
 
 * Phase 3 (old pull request #10: logbook and post-flight debrief) moved into `src/lib/debrief.cjs` and
@@ -44,6 +53,28 @@
   Zibo build reads 0, and the levers / MCP lights are used until then.
 * A phone that is not paired loads the page and sees how to pair; everything under `/api` still needs pairing.
 * Command queue: after a timeout the next command waits until the slow one has stopped (at most 2 s more).
+
+## Unreleased: phase 4, overhead panel (28/11/2026)
+
+### Added
+
+* New "Overhead" tab, grouped like the 737NG overhead. It covers:
+  * electrical, APU, fuel, hydraulics, air conditioning and bleed;
+  * anti-ice, engine start and IRS, lights and signs.
+* It shows 49 switches with their real Zibo positions and 45 annunciators, lit in their real colours. FLT ALT and LAND
+  ALT are also shown.
+* One table (`lib/overhead.cjs`) drives both the server and the app. It holds the command, the position dataref and
+  the positions of each switch, all taken from `b738_cockpit.obj`. No dataref or command is sent to the browser.
+* Moving a switch from the app goes through the command queue, and each move is confirmed by the sim position or by
+  its lamp. Some moves are refused:
+  * engine start GRD and IRS ATT;
+  * IRS OFF in flight;
+  * the battery (shown only).
+* Engine start levers and fire handles are not on the app at all.
+* Generator, APU generator and ground power are spring switches. GEN 1/2 are sent only while their OFF BUS lamp is
+  lit; GRD PWR only on the ground with GRD POWER AVAILABLE lit; APU GEN on every tap (see the phase 4 port above).
+* "APU off" voice command.
+* A dataref used by two features is subscribed once and copied to both names.
 
 ## Unreleased: phase 3, flight debrief (28/11/2026)
 
