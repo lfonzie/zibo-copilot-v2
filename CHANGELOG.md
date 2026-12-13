@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased: phase 2 on the open source layout (13/12/2026)
+
+* Phase 2 (old pull requests #7 to #9: flight phases, interactive 737NG checklists, fuller flows and overhead
+  commands) moved into `src/lib/fases.cjs`, `src/lib/checklists.cjs` and `src/server.cjs` on top of phase 1.
+* Zibo inspection helpers moved to `tools/faixa-dataref-zibo.cjs` and `tools/manipuladores-zibo.cjs`; they read the
+  cockpit file from `xplane.dir` (or `ZC_ZIBO_OBJ`) instead of a fixed C:\ path.
+* Fixed (were in the old pull requests): "after landing flow" ran the landing flow (speedbrake arm, landing lights);
+  flow and checklist names now match exactly. "gear off" moved the lever after a cancel; a single "gear off" now
+  answers "Unable, gear in transit" while the legs move, and a flow stops waiting on cancel.
+* Fixed: the flight phase could stay in climb, cruise or approach with the aircraft parked; 5 s on the ground and slow
+  now goes back to preflight (engines off) or taxi in.
+* "Positive rate" is said at 30 ft with a climb, as before phase 2 (it had moved to 400 ft); the speedbrake call comes
+  just after touchdown again.
+* New setting `foCallouts` (default `copilot`): the copilot says 80 knots, V1, rotate and positive rate unless it is set
+  to `zibo` or `auto`. Following the Zibo dataref by default could leave nobody calling V1 when the dataref is missing.
+* While a checklist or flow runs, other commands answer "Unable, checklist in progress" at once instead of waiting.
+  A cancelled single command is confirmed with "Cancelled".
+* A normal glideslope low down (about -700 fpm below 3000 ft) now counts as an approach, so short hops and a second
+  approach after a go-around get the approach callouts; the approach callouts run whenever descending low, as before.
+* The after takeoff flow never moves the gear lever on the ground or when "gear up" did not happen.
+
 ## Unreleased: phase 1 on the open source layout (13/12/2026)
 
 * Phase 1 (old pull requests #1 to #6) moved into `src/`, `src/lib/` and `test/`, on top of the configurable version.
@@ -16,6 +37,58 @@
   Zibo build reads 0, and the levers / MCP lights are used until then.
 * A phone that is not paired loads the page and sees how to pair; everything under `/api` still needs pairing.
 * Command queue: after a timeout the next command waits until the slow one has stopped (at most 2 s more).
+
+## Unreleased: phase 2, third part (28/11/2026)
+
+### Added
+
+* Overhead commands, each confirmed by the switch position: probe heat, bleeds, window heat, engine and wing anti-ice,
+  fuel pumps (centre pumps only switched off, on as required), electric hydraulic pumps, isolation valve, packs,
+  engine start switches (never stepped towards GRD) and IRS (OFF refused in flight).
+* Flows follow the 737NG procedures more closely: before taxi (probe heat, isolation valve, start switches CONT),
+  after takeoff (gear up, then OFF once the legs are up; start switches OFF; packs AUTO), a new landing flow (start
+  switches CONT, speedbrake arm, landing lights), after landing and shutdown (fuel pumps, electric hydraulic pumps),
+  and a new secure flow (window heat, packs, IRS off).
+* Switches whose command direction is not documented (packs, isolation valve) find it by watching the first step.
+
+## Unreleased: phase 2, second part (28/11/2026)
+
+### Added
+
+* 737NG normal checklists on the real Zibo switches (`lib/checklists.cjs`): before start, before taxi, before
+  takeoff, after takeoff, descent, approach, landing, shutdown and secure, with the Boeing challenge and response
+  items. New verified items: no smoking sign, rudder and aileron trim, generators on bus, probe heat, anti-ice,
+  isolation valve, engine start switches, engine start levers, engine bleeds, packs, gear up and off, flaps up with
+  no slat lights, landing altitude, fuel pumps, electric hydraulic pumps, IRSs and window heat.
+* Positions read from the Zibo cockpit: manipulator and animation data from `b738_cockpit.obj` (new tools
+  `ferramentas/manipuladores-zibo.cjs` and `faixa-dataref-zibo.cjs`), annunciators from the cockpit objects.
+* Interactive voice checklists: manual items ("Flight deck door", "Recall") wait for the pilot's answer ("checked",
+  "set", "completed", "closed and locked", "clear"...); "repeat" or "say again" reads the item again; "skip" leaves
+  it open; an item that fails is read with "Check" and, after "checked", the copilot reads the sim again. Items with no
+  answer in 30 s stay open, and the end of the checklist lists what is open.
+* "Resume checklist" continues a cancelled checklist from the item where it stopped.
+* PC voice grammar: the answers and the new checklists.
+
+## Unreleased: phase 2, first part (28/11/2026)
+
+### Added
+
+* Flight phase state machine (`lib/fases.cjs`): preflight, pushback, taxi out, takeoff, climb, cruise, descent,
+  approach, landing, go-around, taxi in, shutdown; rejected takeoff, step climb, touch and go and a flight loaded in
+  the air are handled; conditions must hold for a few seconds so gusts and bounces do not flip the phase. The app
+  shows the phase, with the usual next checklist or flow as a tooltip.
+* Go-around detected by TO/GA on the FMA or by climb with high thrust below 3000 ft: "Go around", and the approach
+  callouts start over.
+
+### Changed
+
+* No double callouts with the Zibo: the Zibo first officer (FMOD pack) says 80 knots, V1, rotate and positive rate
+  when `laminar/b738/fmodpack/disable_fo_callout` is 0; the copilot now says them only when that option is off. "One
+  thousand to go" stays (commented out in the Zibo).
+* The Zibo GPWS already says "one thousand" and "five hundred"; the stabilized calls are now just "Stabilized",
+  "Stable" or "Not stabilized, gear, flaps".
+* Takeoff and approach callouts follow the phase instead of the old ground/airborne flags; the flight is saved one
+  minute after entering taxi in.
 
 ## Unreleased: phase 1, last part (28/11/2026)
 

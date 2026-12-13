@@ -75,5 +75,6 @@ test("no personal data or machine-specific paths in the code", () => {
   for (const f of files) {
     const s = fs.readFileSync(path.join(root, f), "utf8");
     assert.doesNotMatch(s, /X-Plane-tools|YOUR_PILOT_ID|C:\\\\X-Plane 11"/, f);
+    assert.doesNotMatch(s, /C:\\\\X-Plane 1[12]\\\\/, `${f}: fixed X-Plane folder (use config.json)`);
   }
 });

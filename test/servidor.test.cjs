@@ -12,11 +12,26 @@ test("copilot server against a fake X-Plane", async (t) => {
   const sim = await startFakeXPlane({
     values: { [BARO]: 29.92, [STD]: 1, "sim/flightmodel/failures/onground_any": 1, "sim/cockpit2/controls/parking_brake_ratio": 0 },
     // the Zibo STD buttons toggle standard on both sides
-    commands: { "laminar/B738/EFIS_control/capt/push_button/std_press": (v) => { v[STD] = v[STD] >= 1 ? 0 : 1; } },
+    commands: {
+      "laminar/B738/EFIS_control/capt/push_button/std_press": (v) => { v[STD] = v[STD] >= 1 ? 0 : 1; },
+      // overhead as the Zibo moves it (toggles, three-position switches, clockwise knobs)
+      ...Object.fromEntries([["capt_probes_pos", "toggle_switch/capt_probes_pos"], ["fo_probes_pos", "toggle_switch/fo_probes_pos"],
+        ["window_heat_l_fwd", "ice/window_heat_l_fwd_pos"], ["window_heat_l_side", "ice/window_heat_l_side_pos"], ["window_heat_r_fwd", "ice/window_heat_r_fwd_pos"], ["window_heat_r_side", "ice/window_heat_r_side_pos"]]
+        .map(([c, d]) => [`laminar/B738/toggle_switch/${c}`, (v) => { const k = `laminar/B738/${d}`; v[k] = v[k] >= 0.5 ? 0 : 1; }])),
+      // the pack and isolation switches: "dn" increases here, so the copilot has to find the direction
+      "laminar/B738/toggle_switch/iso_valve_dn": (v) => { const k = "laminar/B738/air/isolation_valve_pos"; v[k] = Math.min(2, (v[k] ?? 0) + 1); },
+      "laminar/B738/toggle_switch/iso_valve_up": (v) => { const k = "laminar/B738/air/isolation_valve_pos"; v[k] = Math.max(0, (v[k] ?? 0) - 1); },
+      ...Object.fromEntries(["l", "r"].flatMap((s) => [[`laminar/B738/toggle_switch/${s}_pack_dn`, (v) => { const k = `laminar/B738/air/${s}_pack_pos`; v[k] = Math.min(2, (v[k] ?? 0) + 1); }],
+        [`laminar/B738/toggle_switch/${s}_pack_up`, (v) => { const k = `laminar/B738/air/${s}_pack_pos`; v[k] = Math.max(0, (v[k] ?? 0) - 1); }]])),
+      ...Object.fromEntries(["1", "2"].flatMap((n) => [[`laminar/B738/knob/eng${n}_start_right`, (v) => { const k = `laminar/B738/engine/starter${n}_pos`; v[k] = Math.min(3, (v[k] ?? 1) + 1); }],
+        [`laminar/B738/knob/eng${n}_start_left`, (v) => { const k = `laminar/B738/engine/starter${n}_pos`; v[k] = Math.max(0, (v[k] ?? 1) - 1); }]])),
+      ...Object.fromEntries([["L", "left"], ["R", "right"]].flatMap(([s, w]) => [[`laminar/B738/toggle_switch/irs_${s}_right`, (v) => { const k = `laminar/B738/toggle_switch/irs_${w}`; v[k] = Math.min(3, (v[k] ?? 0) + 1); }],
+        [`laminar/B738/toggle_switch/irs_${s}_left`, (v) => { const k = `laminar/B738/toggle_switch/irs_${w}`; v[k] = Math.max(0, (v[k] ?? 0) - 1); }]])),
+    },
   });
   const port = 18790 + Math.floor(Math.random() * 500);
   const accessFile = path.join(require("node:os").tmpdir(), `copilot-acesso-${process.pid}.txt`);
-  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_XP_DIR: require("node:os").tmpdir() }, stdio: "ignore" });
+  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_XP_DIR: require("node:os").tmpdir() }, stdio: "ignore" });
   t.after(() => { srv.kill(); sim.close(); require("node:fs").rmSync(accessFile, { force: true }); });
   const spoken = async () => { // the "say" events from one frame of the app stream
     const ac = new AbortController(), r = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ac.signal });
@@ -84,21 +99,46 @@ test("copilot server against a fake X-Plane", async (t) => {
     assert.deepStrictEqual(s.fma, { thrust: "MCP SPD", roll: "LNAV", rollArm: "VOR/LOC", pitch: "ALT HOLD", pitchArm: "G/S", ap: "CMD" });
   });
 
-  await t.test("cancel stops a checklist and drops the command waiting behind it", async () => {
+  await t.test("cancel stops a checklist; other commands are refused while it runs", async () => {
     const list = cmd("before start checklist");
     await wait(300);
-    const waiting = cmd("parking brake release");
+    assert.deepStrictEqual(await cmd("parking brake release"), { ok: false, text: "Unable, checklist in progress", busy: true });
     await wait(700);
     assert.deepStrictEqual(await cmd("cancel"), { ok: true, text: "Cancelled" });
     const res = await list;
     assert.strictEqual(res.text, "before start checklist cancelled"); assert.strictEqual(res.cancelled, true);
     assert.ok(res.results.length < 7, `stopped after ${res.results.length} items`);
-    assert.deepStrictEqual(await waiting, { ok: false, text: "Cancelled", cancelled: true });
     const said = await spoken();
     assert.strictEqual(said.filter((x) => x === "before start checklist cancelled").length, 1, said.join(" | "));
-    assert.strictEqual(said.filter((x) => x === "Cancelled").length, 1, said.join(" | "));
+    // the checklist's own "... cancelled" is the confirmation; no extra "Cancelled" on top of it
+    assert.strictEqual(said.filter((x) => x === "Cancelled").length, 0, said.join(" | "));
     assert.deepStrictEqual(await cmd("cancel"), { ok: false, text: "Nothing to cancel" });
     assert.deepStrictEqual(await cmd("parking brake release"), { ok: true, text: "Parking brake released" });
+  });
+
+  await t.test("flow and checklist names match exactly", async () => {
+    const r = await cmd("after landing flow");
+    assert.strictEqual(r.text.replace(/ complete.*/, ""), "after landing flow");
+    assert.ok(!r.results.some((x) => /speedbrake arm/.test(x.item)), r.results.map((x) => x.item).join(", "));
+    assert.deepStrictEqual(await cmd("after landing checklist"), { ok: false, text: "Unknown checklist" });
+  });
+
+  await t.test("after takeoff flow on the ground never moves the gear lever", async () => {
+    sim.values["sim/flightmodel/failures/onground_any"] = 1; await wait(300);
+    const sent = sim.received.cmnd.length;
+    const r = await cmd("after takeoff flow");
+    assert.strictEqual(r.results.find((x) => x.item === "gear off").text, "Unable, on ground");
+    assert.ok(!sim.received.cmnd.slice(sent).some((c) => /gear_(off|up|down)/.test(c)), sim.received.cmnd.slice(sent).join(", "));
+  });
+
+  await t.test("a single cancelled command is confirmed out loud", async () => {
+    const before = (await spoken()).filter((x) => x === "Cancelled").length;
+    const ref = "laminar/B738/pfd/dh_pilot"; sim.readonly.add(ref); // the sim ignores the write, so the readback waits
+    const slow = cmd("minimums 350");
+    await wait(300);
+    assert.deepStrictEqual(await cmd("cancel"), { ok: true, text: "Cancelled" });
+    await slow; sim.readonly.delete(ref);
+    assert.strictEqual((await spoken()).filter((x) => x === "Cancelled").length, before + 1);
   });
 
   await t.test("commands sent together run one after the other", async () => {
@@ -118,6 +158,79 @@ test("copilot server against a fake X-Plane", async (t) => {
     assert.strictEqual(ok.status, 302); assert.match(ok.headers.get("set-cookie"), /^copilot_pair=[a-f0-9]{32}; .*HttpOnly; SameSite=Strict/);
     const links = await (await fetch(`http://127.0.0.1:${port}/api/pairing`)).json();
     assert.ok(Array.isArray(links.urls));
+  });
+
+  const streamOnce = async () => {
+    const ctrl = new AbortController(), r = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ctrl.signal });
+    const reader = r.body.getReader(); let txt = "";
+    while (!txt.includes("\n\n")) txt += new TextDecoder().decode((await reader.read()).value);
+    ctrl.abort(); return JSON.parse(txt.slice(txt.indexOf("data: ") + 6, txt.indexOf("\n\n")));
+  };
+  await t.test("takeoff phase: V1 from the copilot only when the Zibo first officer callouts are off", async () => {
+    const v = sim.values;
+    Object.assign(v, { "sim/flightmodel/failures/onground_any": 1, "laminar/b738/fmodpack/disable_fo_callout": 0, "laminar/B738/FMS/v1_set": 140,
+      "sim/flightmodel/engine/ENGN_N1_[0]": 25, "sim/flightmodel/engine/ENGN_N1_[1]": 25, "sim/flightmodel/position/groundspeed": 5, "sim/cockpit2/controls/parking_brake_ratio": 0 });
+    await wait(600);
+    assert.strictEqual((await streamOnce()).phase, "taxi_out");
+    Object.assign(v, { "sim/flightmodel/engine/ENGN_N1_[0]": 95, "sim/flightmodel/engine/ENGN_N1_[1]": 95, "sim/flightmodel/position/indicated_airspeed": 150, "sim/flightmodel/position/groundspeed": 75 });
+    await wait(800);
+    let s = await streamOnce(); assert.strictEqual(s.phase, "takeoff"); assert.strictEqual(s.phaseLabel, "Takeoff");
+    let said = s.events.filter((e) => e.kind === "say").map((e) => e.text);
+    assert.ok(said.includes("Thrust set")); assert.ok(!said.includes("V one"), "Zibo says V1 itself");
+    // Zibo callouts off: the copilot says V1 (new takeoff after going back to taxi)
+    Object.assign(v, { "laminar/b738/fmodpack/disable_fo_callout": 1, "sim/flightmodel/engine/ENGN_N1_[0]": 25, "sim/flightmodel/engine/ENGN_N1_[1]": 25, "sim/flightmodel/position/indicated_airspeed": 10, "sim/flightmodel/position/groundspeed": 5 });
+    await wait(3800);
+    assert.strictEqual((await streamOnce()).phase, "taxi_out");
+    Object.assign(v, { "sim/flightmodel/engine/ENGN_N1_[0]": 95, "sim/flightmodel/engine/ENGN_N1_[1]": 95, "sim/flightmodel/position/indicated_airspeed": 150, "sim/flightmodel/position/groundspeed": 75 });
+    await wait(800);
+    said = (await streamOnce()).events.filter((e) => e.kind === "say").map((e) => e.text);
+    assert.ok(said.includes("V one"));
+    Object.assign(v, { "sim/flightmodel/engine/ENGN_N1_[0]": 0, "sim/flightmodel/engine/ENGN_N1_[1]": 0, "sim/flightmodel/position/indicated_airspeed": 0, "sim/flightmodel/position/groundspeed": 0 });
+  });
+
+  await t.test("interactive descent checklist by voice: answers, cancel and resume", async () => {
+    Object.assign(sim.values, { "laminar/B738/pressurization/knobs/landing_alt": 2500, "laminar/B738/autobrake/autobrake_pos": 3,
+      "laminar/B738/FMS/vref": 140, "laminar/B738/pfd/dh_pilot": 200 });
+    await wait(400);
+    const run = cmd("descent checklist");
+    await wait(2200);                                   // Pressurization read (1.2 s), then Recall waits for the pilot
+    assert.deepStrictEqual(await cmd("cancel"), { ok: true, text: "Cancelled" });
+    const r1 = await run; assert.strictEqual(r1.cancelled, true); assert.strictEqual(r1.at, 1);
+    const resumed = cmd("resume checklist");
+    await wait(500); await cmd("checked");             // Recall
+    await wait(3000); await cmd("say again");          // Approach briefing read again
+    await wait(300); await cmd("completed");
+    const r2 = await resumed;
+    assert.strictEqual(r2.ok, true, JSON.stringify(r2.results));
+    assert.deepStrictEqual(r2.results.map((x) => x.item), ["Recall", "Autobrake", "Landing data", "Approach briefing"]);
+    const said = (await streamOnce()).events.filter((e) => e.kind === "say").map((e) => e.text);
+    // the stream carries only the last 10 events: the start of the resumed checklist has scrolled out
+    assert.strictEqual(said.filter((x) => x === "Approach briefing").length, 2);
+    assert.ok(said.includes("descent checklist complete"));
+  });
+
+  await t.test("before taxi and secure flows move the overhead and confirm each switch", async () => {
+    const v = sim.values;
+    Object.assign(v, { "laminar/B738/engine/starter1_pos": 1, "laminar/B738/engine/starter2_pos": 1, "laminar/B738/air/isolation_valve_pos": 2,
+      "laminar/B738/toggle_switch/capt_probes_pos": 0, "laminar/B738/toggle_switch/fo_probes_pos": 0, "sim/flightmodel/failures/onground_any": 1 });
+    await wait(400);
+    const sent = sim.received.cmnd.length;
+    const r = await cmd("before taxi flow");
+    // taxi light and autobrake have no handler in the fake; the overhead steps must all confirm
+    for (const step of ["probe heat on", "isolation valve auto", "engine start switches continuous"]) assert.strictEqual(r.results.find((x) => x.item === step).ok, true, JSON.stringify(r.results));
+    assert.strictEqual(v["laminar/B738/engine/starter1_pos"], 2); assert.strictEqual(v["laminar/B738/engine/starter2_pos"], 2);
+    assert.strictEqual(v["laminar/B738/air/isolation_valve_pos"], 1);
+    assert.strictEqual(v["laminar/B738/toggle_switch/capt_probes_pos"], 1);
+    assert.ok(!sim.received.cmnd.slice(sent).includes("laminar/B738/knob/eng1_start_left"), "never steps the start switch towards GRD");
+    Object.assign(v, { "laminar/B738/air/l_pack_pos": 1, "laminar/B738/air/r_pack_pos": 2, "laminar/B738/toggle_switch/irs_left": 2, "laminar/B738/toggle_switch/irs_right": 2,
+      "laminar/B738/ice/window_heat_l_fwd_pos": 1, "laminar/B738/ice/window_heat_r_fwd_pos": 1 });
+    await wait(400);
+    const s = await cmd("secure flow");
+    assert.strictEqual(s.ok, true, JSON.stringify(s.results));
+    for (const k of ["laminar/B738/air/l_pack_pos", "laminar/B738/air/r_pack_pos", "laminar/B738/toggle_switch/irs_left", "laminar/B738/toggle_switch/irs_right", "laminar/B738/ice/window_heat_l_fwd_pos"]) assert.strictEqual(v[k], 0, k);
+    Object.assign(v, { "sim/flightmodel/failures/onground_any": 0 }); await wait(300);
+    assert.deepStrictEqual(await cmd("irs off"), { ok: false, text: "Unable, IRS off in flight" });
+    v["sim/flightmodel/failures/onground_any"] = 1;
   });
 
   await t.test("no command goes out when the sim stops answering", async () => {

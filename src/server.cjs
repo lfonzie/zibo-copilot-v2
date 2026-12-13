@@ -14,6 +14,8 @@ const { parseAltimeter, altimeterReadback } = require("./lib/altimetro.cjs");
 const { fma } = require("./lib/fma.cjs");
 const { gearState, flapsActual, createSeen } = require("./lib/configuracao.cjs");
 const { createQueue } = require("./lib/fila.cjs");
+const { buildChecklists, runChecklist: runChecklistItems, RESPONSE: CK_RESPONSE, REPEAT: CK_REPEAT, SKIP: CK_SKIP } = require("./lib/checklists.cjs");
+const { next: nextPhase, LABEL: PHASE_LABEL, SUGGEST: PHASE_SUGGEST } = require("./lib/fases.cjs");
 const acesso = require("./lib/acesso.cjs");
 
 const CFG = loadConfig();
@@ -90,6 +92,24 @@ const BASE_REFS = {
   // real gear legs and flap surface (the datarefs the Zibo reads; see lib/configuracao.cjs)
   gearDep0: "sim/aircraft/parts/acf_gear_deploy[0]", gearDep1: "sim/aircraft/parts/acf_gear_deploy[1]", gearDep2: "sim/aircraft/parts/acf_gear_deploy[2]",
   flapDeg: "sim/flightmodel2/wing/flap1_deg[0]",
+  // 0 = the Zibo first officer says 80 knots, V1, rotate and positive rate itself (B738.a_AXP_4_FMOD_logic.lua)
+  ziboFoOff: "laminar/b738/fmodpack/disable_fo_callout",
+  // Overhead positions for the 737NG checklists (manipulators and animation ranges of b738_cockpit.obj,
+  // listed with tools/manipuladores-zibo.cjs and faixa-dataref-zibo.cjs)
+  noSmoking: "laminar/B738/toggle_switch/no_smoking_pos", rudderTrim: "sim/cockpit2/controls/rudder_trim", aileronTrim: "sim/cockpit2/controls/aileron_trim",
+  genOffBus1: "laminar/B738/annunciator/gen_off_bus1", genOffBus2: "laminar/B738/annunciator/gen_off_bus2",
+  probeA: "laminar/B738/toggle_switch/capt_probes_pos", probeB: "laminar/B738/toggle_switch/fo_probes_pos",
+  wingHeat: "laminar/B738/ice/wing_heat_pos", eng1Heat: "laminar/B738/ice/eng1_heat_pos", eng2Heat: "laminar/B738/ice/eng2_heat_pos",
+  isoValve: "laminar/B738/air/isolation_valve_pos", starter1: "laminar/B738/engine/starter1_pos", starter2: "laminar/B738/engine/starter2_pos",
+  mixture1: "laminar/B738/engine/mixture_ratio1", mixture2: "laminar/B738/engine/mixture_ratio2",
+  bleed1: "laminar/B738/toggle_switch/bleed_air_1_pos", bleed2: "laminar/B738/toggle_switch/bleed_air_2_pos",
+  packL: "laminar/B738/air/l_pack_pos", packR: "laminar/B738/air/r_pack_pos", slatsTransit: "laminar/B738/annunciator/slats_transit",
+  landAlt: "laminar/B738/pressurization/knobs/landing_alt",
+  fuelL1: "laminar/B738/fuel/fuel_tank_pos_lft1", fuelL2: "laminar/B738/fuel/fuel_tank_pos_lft2", fuelR1: "laminar/B738/fuel/fuel_tank_pos_rgt1",
+  fuelR2: "laminar/B738/fuel/fuel_tank_pos_rgt2", fuelC1: "laminar/B738/fuel/fuel_tank_pos_ctr1", fuelC2: "laminar/B738/fuel/fuel_tank_pos_ctr2",
+  elecHyd1: "laminar/B738/toggle_switch/electric_hydro_pumps1_pos", elecHyd2: "laminar/B738/toggle_switch/electric_hydro_pumps2_pos",
+  winLF: "laminar/B738/ice/window_heat_l_fwd_pos", winLS: "laminar/B738/ice/window_heat_l_side_pos",
+  winRF: "laminar/B738/ice/window_heat_r_fwd_pos", winRS: "laminar/B738/ice/window_heat_r_side_pos",
 };
 let REFS = { ...BASE_REFS };
 const keys = Object.keys(BASE_REFS);
@@ -169,6 +189,19 @@ async function stepTo(key, target, cmdUp, cmdDn, max = 8) {
   for (let i = 0; i < max; i++) { const cur = Math.round(state[key] ?? 0); if (cur === target) return true; cmd(cur < target ? cmdUp : cmdDn); await wait(350); }
   return Math.round(state[key] ?? 0) === target;
 }
+// Like stepTo, for switches whose command direction is not documented: if a step moves the switch away from the
+// target, the two commands are swapped (only used where a passing position is harmless: packs, isolation valve)
+async function stepToSafe(key, target, a, b, max = 8) {
+  let up = a, dn = b;
+  for (let i = 0; i < max; i++) {
+    const cur = Math.round(state[key] ?? 0); if (cur === target) return true;
+    cmd(cur < target ? up : dn); await wait(350);
+    const now = Math.round(state[key] ?? 0);
+    // not closer (moved away, or stuck at the end stop): the other command is the right one
+    if (Math.abs(target - now) >= Math.abs(target - cur)) [up, dn] = [dn, up];
+  }
+  return Math.round(state[key] ?? 0) === target;
+}
 async function flapsTo(detent) {
   const target = DETENTS.indexOf(detent), idx = () => Math.round((state.flapHandle ?? 0) * 8);
   const cur = idx(), steps = Math.abs(target - cur);
@@ -210,7 +243,17 @@ const ZIBO = [
   [/^(runway turn ?off|turn ?off) lights? on/, async () => { cmd("laminar/B738/switch/rwy_light_left_on"); cmd("laminar/B738/switch/rwy_light_right_on"); await wait(400); return state.rwyL >= 1 && state.rwyR >= 1; }, "Runway turnoff lights on"],
   [/^(runway turn ?off|turn ?off) lights? off/, async () => { cmd("laminar/B738/switch/rwy_light_left_off"); cmd("laminar/B738/switch/rwy_light_right_off"); await wait(400); return !(state.rwyL >= 1) && !(state.rwyR >= 1); }, "Runway turnoff lights off"],
   [/^gear down/, async () => { cmd("laminar/B738/push_button/gear_down"); for (let i = 0; i < 8 && !(state.gearZibo > 0.9); i++) await wait(150); return state.gearZibo > 0.9; }, "Gear down"],
-  [/^gear off/, async () => { cmd("laminar/B738/push_button/gear_off"); for (let i = 0; i < 8 && Math.abs((state.gearZibo ?? 0) - 0.5) > 0.2; i++) await wait(150); return Math.abs((state.gearZibo ?? 0) - 0.5) <= 0.2; }, "Gear off"],
+  [/^gear off/, async (token, inFlow) => {
+    // after "gear up", the lever goes to OFF only when the three legs are up: a flow waits for them (up to 15 s),
+    // a single command refuses while they move. A cancel stops the wait and nothing is moved.
+    if (state.onGround >= 1) return "ground";
+    if (inFlow && (state.gearZibo ?? 0) > 0.9) return "notup"; // "gear up" did not happen: leave the lever down
+    if ((state.gearZibo ?? 1) < 0.1 && gearReal() !== "up") {
+      if (!inFlow) return "transit";
+      for (let i = 0; i < 75 && gearReal() !== "up"; i++) { if (token?.cancelled) return "cancelled"; await wait(200); }
+      if (token?.cancelled) return "cancelled";
+    }
+    cmd("laminar/B738/push_button/gear_off"); for (let i = 0; i < 8 && Math.abs((state.gearZibo ?? 0) - 0.5) > 0.2; i++) await wait(150); return Math.abs((state.gearZibo ?? 0) - 0.5) <= 0.2; }, "Gear off"],
 ];
 const SIMPLE = [
   [/^l ?nav/, "laminar/B738/autopilot/lnav_press", "L NAV"], [/^v ?nav/, "laminar/B738/autopilot/vnav_press", "V NAV"],
@@ -225,12 +268,25 @@ const LONG = /(checklist|flow|procedure)$/;
 async function handleCommand(raw) {
   const t = norm(raw);
   if (/^(cancel|stop|disregard|belay that)$/.test(t)) {
-    log("heard", t); const n = queue.cancel(); const text = n ? "Cancelled" : "Nothing to cancel"; say(text); return { ok: n > 0, text };
+    // a checklist or flow announces its own "... cancelled"; anything else is confirmed here
+    const long = ck.long; log("heard", t); const n = queue.cancel(); cancelWaitingChecklist(); const text = n ? "Cancelled" : "Nothing to cancel"; if (!n || !long) say(text); return { ok: n > 0, text };
   }
-  const res = await queue.run((token) => runCommand(raw, false, token), LONG.test(t) ? 120000 : 10000);
+  // an answer to the checklist item being read ("checked", "set", "repeat", "skip") goes straight to it
+  if (ck.waiting && (CK_RESPONSE.test(t) || CK_REPEAT.test(t) || CK_SKIP.test(t))) { log("heard", t); ck.waiting(t); return { ok: true, text: "Answer taken" }; }
+  if (/^(resume|continue)( the)?( checklist)?$/.test(t)) {
+    if (!ck.last) { say("No checklist to resume"); return { ok: false, text: "No checklist to resume" }; }
+    if (ck.long) { log("heard", t); const text = `Unable, ${ck.long} in progress`; say(text); return { ok: false, text, busy: true }; }
+    const { name, at } = ck.last;
+    const res = await queue.run((token) => runChecklist(name, token, at), 300000);
+    if (res.busy || res.timedOut) { if (res.timedOut) cancelWaitingChecklist(); say(res.text); }
+    return res;
+  }
+  // during a checklist or flow other commands are refused at once instead of waiting minutes in the queue
+  if (ck.long) { log("heard", t); const text = `Unable, ${ck.long} in progress`; say(text); return { ok: false, text, busy: true }; }
+  const res = await queue.run((token) => runCommand(raw, false, token), /checklist$/.test(t) ? 300000 : LONG.test(t) ? 120000 : 10000);
   // "Busy" and "Timed out" are spoken here. A cancelled checklist/flow already said "... cancelled" and a command
   // dropped from the queue was covered by the "Cancelled" answer to the pilot's cancel, so nothing is said twice.
-  if (res.busy || res.timedOut) { if (res.busy) log("heard", t); say(res.text); }
+  if (res.busy || res.timedOut) { if (res.busy) log("heard", t); if (res.timedOut) cancelWaitingChecklist(); say(res.text); }
   return res;
 }
 // After a timeout the pilot already heard "Timed out": do not also say "... cancelled"
@@ -253,7 +309,14 @@ async function runCommand(raw, quiet = false, token = { cancelled: false }) {
     cmd("laminar/B738/push_button/gear_up"); for (let i = 0; i < 8 && state.gearZibo > 0.1; i++) await wait(150);
     return r(state.gearZibo <= 0.1 ? "Gear up" : "Gear not confirmed", state.gearZibo <= 0.1);
   }
-  for (const [re, act, readback] of ZIBO) if (re.test(t)) { const ok = await act(); return r(ok ? readback : `${readback}, not confirmed`, ok); }
+  for (const [re, act, readback] of ZIBO) if (re.test(t)) {
+    const ok = await act(token, quiet); // quiet = step of a flow
+    if (ok === "transit") return r("Unable, gear in transit", false);
+    if (ok === "ground") return r("Unable, on ground", false);
+    if (ok === "notup") return r("Unable, gear lever not up", false);
+    if (ok === "cancelled") return { ok: false, text: `${readback} cancelled`, cancelled: true };
+    return r(ok ? readback : `${readback}, not confirmed`, ok);
+  }
   if ((m = t.match(/^(?:set )?speed (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 100 && n <= 340)) return r("Unable, speed", false); setRef(REFS.mcpSpd, n); const ok = await until(near("mcpSpd", n)); return r(ok ? `Speed ${n} set` : "Speed not confirmed", ok); }
   if ((m = t.match(/^(?:set )?heading (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 0 && n <= 360)) return r("Unable, heading", false); setRef(REFS.mcpHdg, n % 360); const ok = await until(() => Math.abs((((state.mcpHdg ?? NaN) - (n % 360)) % 360 + 540) % 360 - 180) <= 0.5); return r(ok ? `Heading ${String(n).padStart(3, "0")} set` : "Heading not confirmed", ok); }
   if ((m = t.match(/^(?:climb |descend )?(?:to )?(?:flight level|fl) (.+)$/))) { const n = numberFrom(m[1]); if (!(n >= 10 && n <= 410)) return r("Unable, flight level", false); setRef(REFS.mcpAlt, n * 100); const ok = await until(near("mcpAlt", n * 100, 1)); return r(ok ? `Flight level ${n} set` : "Altitude not confirmed", ok); }
@@ -292,6 +355,51 @@ async function runCommand(raw, quiet = false, token = { cancelled: false }) {
     cmd("laminar/B738/spring_toggle_switch/APU_start_pos_dn");
     const ok = await until(() => state.apu >= 1); return r(ok ? "APU starting" : "APU start not confirmed", ok);
   }
+  // ---- overhead (Zibo commands from b738_cockpit.obj; positions verified after each step) ----
+  const twoOn = async (keys, want, cmds) => { for (let i = 0; i < keys.length; i++) if ((state[keys[i]] >= 0.5) !== want) cmd(cmds[i]); for (let i = 0; i < 10 && !keys.every((k) => (state[k] >= 0.5) === want); i++) await wait(150); return keys.every((k) => (state[k] >= 0.5) === want); };
+  const onOffWord = (w) => (/^(on|auto)$/.test(w) ? true : /^off$/.test(w) ? false : null);
+  if ((m = t.match(/^probe heats? (on|off)$/))) { const want = m[1] === "on"; const ok = await twoOn(["probeA", "probeB"], want, ["laminar/B738/toggle_switch/capt_probes_pos", "laminar/B738/toggle_switch/fo_probes_pos"]); return r(ok ? `Probe heat ${m[1]}` : "Probe heat not confirmed", ok); }
+  if ((m = t.match(/^(?:engine )?bleeds? (on|off)$/))) { const want = m[1] === "on"; const ok = await twoOn(["bleed1", "bleed2"], want, ["laminar/B738/toggle_switch/bleed_air_1", "laminar/B738/toggle_switch/bleed_air_2"]); return r(ok ? `Bleeds ${m[1]}` : "Bleeds not confirmed", ok); }
+  if ((m = t.match(/^window heats? (on|off)$/))) { const want = m[1] === "on"; const ok = await twoOn(["winLF", "winLS", "winRF", "winRS"], want, ["laminar/B738/toggle_switch/window_heat_l_fwd", "laminar/B738/toggle_switch/window_heat_l_side", "laminar/B738/toggle_switch/window_heat_r_fwd", "laminar/B738/toggle_switch/window_heat_r_side"]); return r(ok ? `Window heat ${m[1]}` : "Window heat not confirmed", ok); }
+  if ((m = t.match(/^electric hydraulic pumps? (on|off)$/))) { const want = m[1] === "on"; const ok = await twoOn(["elecHyd1", "elecHyd2"], want, ["laminar/B738/toggle_switch/electric_hydro_pumps1", "laminar/B738/toggle_switch/electric_hydro_pumps2"]); return r(ok ? `Electric hydraulic pumps ${m[1]}` : "Hydraulic pumps not confirmed", ok); }
+  if ((m = t.match(/^(engine anti ?ice|wing anti ?ice) (on|off)$/))) {
+    const want = m[2] === "on", eng = m[1].startsWith("engine");
+    const ok = eng ? await twoOn(["eng1Heat", "eng2Heat"], want, ["laminar/B738/toggle_switch/eng1_heat", "laminar/B738/toggle_switch/eng2_heat"]) : await twoOn(["wingHeat"], want, ["laminar/B738/toggle_switch/wing_heat"]);
+    return r(ok ? `${eng ? "Engine" : "Wing"} anti-ice ${m[2]}` : "Anti-ice not confirmed", ok);
+  }
+  if ((m = t.match(/^fuel pumps? (on|off)$/))) {
+    // the fuel pump switches are ATTR_manip_toggle on the dataref itself, so they are written directly; centre pumps only on with centre fuel
+    const want = m[1] === "on" ? 1 : 0, keys = ["fuelL1", "fuelL2", "fuelR1", "fuelR2", ...(want ? [] : ["fuelC1", "fuelC2"])];
+    for (const k of keys) setRef(REFS[k], want);
+    for (let i = 0; i < 10 && !keys.every((k) => Math.round(state[k] ?? -1) === want); i++) await wait(150);
+    const ok = keys.every((k) => Math.round(state[k] ?? -1) === want); return r(ok ? `Fuel pumps ${m[1]}${want ? ", center as required" : ""}` : "Fuel pumps not confirmed", ok);
+  }
+  if ((m = t.match(/^isolation valve (close|closed|auto|open)$/))) {
+    const want = { close: 0, closed: 0, auto: 1, open: 2 }[m[1]];
+    const ok = await stepToSafe("isoValve", want, "laminar/B738/toggle_switch/iso_valve_up", "laminar/B738/toggle_switch/iso_valve_dn"); return r(ok ? `Isolation valve ${["closed", "auto", "open"][want]}` : "Isolation valve not confirmed", ok);
+  }
+  if ((m = t.match(/^packs? (off|auto|high)$/))) {
+    const want = { off: 0, auto: 1, high: 2 }[m[1]];
+    const a = await stepToSafe("packL", want, "laminar/B738/toggle_switch/l_pack_up", "laminar/B738/toggle_switch/l_pack_dn");
+    const b = await stepToSafe("packR", want, "laminar/B738/toggle_switch/r_pack_up", "laminar/B738/toggle_switch/r_pack_dn");
+    return r(a && b ? `Packs ${m[1]}` : "Packs not confirmed", a && b);
+  }
+  if ((m = t.match(/^engine start switch(?:es)? (off|continuous|cont|flight|flt)$/))) {
+    // knob GRD 0, OFF 1, CONT 2, FLT 3 clockwise; never to GRD (that is the start position). In b738_cockpit.obj the
+    // knob is ATTR_manip_command_knob eng1_start_right eng1_start_left: the first command is the positive direction
+    // (same order as irs_L_right, whose lua handler increases the position), so "right" never steps towards GRD here
+    const want = { off: 1, continuous: 2, cont: 2, flight: 3, flt: 3 }[m[1]];
+    const a = await stepTo("starter1", want, "laminar/B738/knob/eng1_start_right", "laminar/B738/knob/eng1_start_left", 3);
+    const b = await stepTo("starter2", want, "laminar/B738/knob/eng2_start_right", "laminar/B738/knob/eng2_start_left", 3);
+    return r(a && b ? `Engine start switches ${["", "off", "continuous", "flight"][want]}` : "Engine start switches not confirmed", a && b);
+  }
+  if ((m = t.match(/^(?:irs|irss|ir s) (off|nav|align)$/))) {
+    if (m[1] === "off" && !(state.onGround >= 1)) return r("Unable, IRS off in flight", false);
+    const want = { off: 0, align: 1, nav: 2 }[m[1]];
+    const a = await stepTo("irsL", want, "laminar/B738/toggle_switch/irs_L_right", "laminar/B738/toggle_switch/irs_L_left", 4);
+    const b = await stepTo("irsR", want, "laminar/B738/toggle_switch/irs_R_right", "laminar/B738/toggle_switch/irs_R_left", 4);
+    return r(a && b ? `IRS ${m[1]}` : "IRS not confirmed", a && b);
+  }
   if ((m = t.match(/^(?:fmc|cdu) (?:type )?(.+)$/))) { await cduType(m[1].toUpperCase().replace(/ /g, "")); return r("Typed", true); }
   for (const [re, c, readback] of SIMPLE) if (re.test(t)) { cmd(c); return r(readback, true); }
   return r("Say again", false);
@@ -320,68 +428,36 @@ async function cduType(text) {
   for (const ch of text) { const k = ch === "." ? "period" : ch === "-" ? "minus" : ch === "/" ? "slash" : ch === " " ? "SP" : ch; if (cduKey(k)) await wait(120); }
 }
 
-// ---------- Checklists (Boeing 737NG style, verified against the sim) ----------
-const yes = (ok, good, bad) => ({ ok, text: ok ? good : bad });
-const CHECKLISTS = {
-  "before start": [
-    ["Parking brake", () => yes(state.parkBrake > 0.5, "Set", "Not set")],
-    ["Passenger signs", () => yes(state.seatbelt >= 1, SEAT[Math.round(state.seatbelt)], "Seatbelts off")],
-    ["Fuel", () => ({ ok: true, text: `${Math.round(state.fuel ?? 0)} kilograms` })],
-    ["MCP", () => ({ ok: true, text: `Speed ${Math.round(state.mcpSpd)}, heading ${String(Math.round(state.mcpHdg)).padStart(3, "0")}, altitude ${Math.round(state.mcpAlt)}` })],
-    ["Takeoff speeds", () => yes(state.v1 > 0 && state.vr > 0, `V1 ${Math.round(state.v1)}, VR ${Math.round(state.vr)}, V2 ${Math.round(state.v2)}`, "Not set in the FMC")],
-    ["Stabilizer trim", () => ({ ok: true, text: state.trimCalc > 0 ? `FMC ${state.trimCalc.toFixed(1)} units, check set` : "Check set" })],
-    ["Beacon", () => yes(state.beacon >= 1, "On", "Off")],
-  ],
-  "before takeoff": [
-    ["Flaps", () => { const f = flapsAt(); return yes(f > 0 && f <= 25 && f === flapsNow(), `${f}, green light`, f === null || f !== flapsNow() ? flapsText() : f === 0 ? "Up, not set for takeoff" : `${f}, check`); }],
-    ["Stabilizer trim", () => ({ ok: true, text: state.trimCalc > 0 ? `FMC ${state.trimCalc.toFixed(1)} units, check set` : "Check set" })],
-    ["Autobrake", () => yes(Math.round(state.autobrake) === 0, "RTO", AUTOBRAKE[Math.round(state.autobrake)] ?? "Check")],
-    ["Speedbrake", () => yes((state.sbLever ?? 0) < 0.02, "Down detent", sbArmed() ? "Armed, should be down" : "Not down")],
-    ["Transponder", () => yes(Math.round(state.xpdrPos) === 5, "TA RA", XPDR[Math.round(state.xpdrPos)] ?? "Check")],
-    ["Landing lights", () => yes(landingOn(), "On", "Off")],
-    ["Position and strobe", () => yes(Math.round(state.posLight) === 1, "Strobe and steady", Math.round(state.posLight) === -1 ? "Steady only" : "Off")],
-  ],
-  "approach": [
-    ["Altimeters", () => yes(!(state.baroStd >= 1), `${(state.baro ?? 0).toFixed(2)} set`, "Still on standard")],
-    ["Minimums", () => yes(state.dh > 0, `${Math.round(state.dh)} set`, "Not set")],
-    ["Autobrake", () => yes(Math.round(state.autobrake) >= 2, AUTOBRAKE[Math.round(state.autobrake)], AUTOBRAKE[Math.round(state.autobrake)] ?? "Check")],
-    ["Vref", () => yes(state.vref > 0, `${Math.round(state.vref)}`, "Not set in the FMC")],
-  ],
-  "landing": [
-    ["Speedbrake", () => yes(sbArmed(), state.speedbrakeArmed >= 1 ? "Armed, green light" : "Armed", "Not armed")],
-    ["Landing gear", () => { const g = gearReal(); return yes(g === "down", "Down, three green", g === "transit" ? "In transit" : state.gearZibo > 0.9 ? "Lever down, not three green" : state.gearZibo > 0.4 ? "Off" : "Up"); }],
-    ["Flaps", () => { const f = flapsAt(); return yes(f >= 15 && f === flapsNow(), `${f}, green light`, f === null || f !== flapsNow() ? flapsText() : `${f}, not landing flaps`); }],
-  ],
-  "shutdown": [
-    ["Parking brake", () => yes(state.parkBrake > 0.5, "Set", "Not set")],
-    ["Engines", () => yes((state.n1L ?? 0) < 5 && (state.n1R ?? 0) < 5, "Cutoff", "Still running")],
-    ["Seatbelts", () => yes(Math.round(state.seatbelt) === 0, "Off", SEAT[Math.round(state.seatbelt)])],
-    ["Beacon", () => yes(!(state.beacon >= 1), "Off", "On")],
-  ],
-};
-// Runs inside the command queue, so only one checklist or flow at a time; "cancel" stops it between items
-async function runChecklist(nameRaw, token = { cancelled: false }) {
-  const name = Object.keys(CHECKLISTS).find((k) => nameRaw.includes(k));
-  if (!name) { say("Unable, checklist"); return { ok: false, text: "Unknown checklist" }; }
-  const results = [];
-  say(`${name} checklist`);
-  for (const [item, check] of CHECKLISTS[name]) {
-    if (token.cancelled) return { ...cancelledRes(`${name} checklist`, token), results };
-    const res = check(); results.push({ item, ...res });
-    say(`${item}. ${res.text}${res.ok ? "" : ". Check."}`);
-    await wait(1500);
-  }
-  if (token.cancelled) return { ...cancelledRes(`${name} checklist`, token), results };
-  const bad = results.filter((x) => !x.ok).length;
-  say(bad ? `${name} checklist, ${bad} item${bad > 1 ? "s" : ""} to check` : `${name} checklist complete`);
-  return { ok: results.every((x) => x.ok), text: `${name} checklist`, results };
+// ---------- Checklists (737NG normal checklists, verified against the Zibo; lib/checklists.cjs) ----------
+const CHECKLISTS = buildChecklists({ state, SEAT, AUTOBRAKE, XPDR, gear: gearReal, flapsAt, flapsLever: flapsNow, flapsText, landingOn, sbArmed });
+// Interactive: the running checklist waits for the pilot's answer; handleCommand routes "checked", "repeat", "skip" here
+const ck = { waiting: null, last: null, long: null }; // long: "checklist" or "flow" while one is running // waiting: resolve(answer); last: { name, at } of a cancelled checklist
+function checklistAnswer(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { ck.waiting = null; resolve(null); }, ms);
+    ck.waiting = (a) => { clearTimeout(timer); ck.waiting = null; resolve(a); };
+  });
 }
+// Exact name only ("after landing" must never run "landing"); a leading "the" is allowed
+const findByName = (list, nameRaw) => { const n = String(nameRaw || "").trim().replace(/^the /, ""); return Object.keys(list).find((k) => k === n); };
+const findChecklist = (nameRaw) => findByName(CHECKLISTS, nameRaw);
+// Runs inside the command queue, so only one checklist or flow at a time; "cancel" stops it between items
+async function runChecklist(nameRaw, token = { cancelled: false }, from = 0) {
+  const name = findChecklist(nameRaw);
+  if (!name) { say("Unable, checklist"); return { ok: false, text: "Unknown checklist" }; }
+  const io = { say, wait, token, answer: (ms) => (token.cancelled ? Promise.resolve(null) : checklistAnswer(ms)) };
+  ck.long = "checklist";
+  let res; try { res = await runChecklistItems(name, CHECKLISTS[name], io, from); } finally { ck.long = null; }
+  ck.last = res.cancelled ? { name, at: res.at } : null;
+  if (res.cancelled && !token.timedOut) say(res.text); // after a timeout the pilot already heard "Timed out"
+  return res;
+}
+const cancelWaitingChecklist = () => { if (ck.waiting) ck.waiting(null); };
 
-// Live (silent) evaluation for the visual checklist in the app. Items marked manual need a pilot tick.
-const MANUAL = { "before start": ["Flight deck preparation", "Doors closed"], "before takeoff": ["Takeoff briefing", "Cabin secure"], approach: ["Approach briefing"], landing: ["Cabin secure"], shutdown: ["APU or external power"] };
+// Live (silent) evaluation for the visual checklist in the app. Manual items need a pilot tick in the app.
 function evaluateChecklist(name) {
   if (!CHECKLISTS[name]) return null;
-  return { name, items: [...(MANUAL[name] || []).map((item) => ({ item, manual: true })), ...CHECKLISTS[name].map(([item, check]) => { try { return { item, ...check() }; } catch { return { item, ok: false, text: "No data" }; } })] };
+  return { name, items: CHECKLISTS[name].map((it) => { if (it.manual) return { item: it.item, manual: true, text: it.manual }; try { return { item: it.item, ...it.check() }; } catch { return { item: it.item, ok: false, text: "No data" }; } }) };
 }
 
 // Flight track for the map. A new flight starts a new track (newFlight below): trackId changes so the app clears
@@ -423,22 +499,28 @@ setInterval(() => {
 // ---------- Flows (copilot acts) ----------
 const FLOWS = {
   "before start": ["seatbelts on", "beacon on", "transponder stby"],
-  "before taxi": ["taxi light on", "autobrake rto"],
+  "before taxi": ["probe heat on", "isolation valve auto", "engine start switches continuous", "taxi light on", "autobrake rto"],
   "before takeoff": ["transponder ta/ra", "landing lights on", "strobes on", "taxi light off"],
-  "after takeoff": ["gear up", "autobrake off"],
+  "after takeoff": ["gear up", "gear off", "autobrake off", "engine start switches off", "packs auto"],
   "approach": ["autobrake 2", "seatbelts on"],
-  "after landing": ["speedbrake down", "flaps up", "strobes off", "landing lights off", "taxi light on", "transponder stby", "autobrake off", "start apu"],
-  "shutdown": ["parking brake set", "beacon off", "seatbelts off", "taxi light off"],
+  "landing": ["engine start switches continuous", "speedbrake arm", "landing lights on"],
+  "after landing": ["speedbrake down", "flaps up", "probe heat off", "strobes off", "landing lights off", "taxi light on", "transponder stby", "autobrake off", "engine start switches off", "start apu"],
+  "shutdown": ["parking brake set", "fuel pumps off", "electric hydraulic pumps off", "beacon off", "seatbelts off", "taxi light off"],
+  "secure": ["window heat off", "packs off", "irs off"],
 };
 async function runFlow(nameRaw, token = { cancelled: false }) {
-  const name = Object.keys(FLOWS).find((k) => nameRaw.includes(k));
+  const name = findByName(FLOWS, nameRaw);
   if (!name) { say("Unable, flow"); return { ok: false, text: "Unknown flow" }; }
+  ck.long = "flow"; try { return await flowSteps(name, token); } finally { ck.long = null; }
+}
+async function flowSteps(name, token) {
   say(`${name} flow`);
   const results = [];
   for (const step of FLOWS[name]) {
     if (token.cancelled) return { ...cancelledRes(`${name} flow`, token), results };
     const res = await runCommand(step, true, token); results.push({ item: step, ...res }); await wait(300);
   }
+  if (token.cancelled) return { ...cancelledRes(`${name} flow`, token), results }; // cancel during the last step
   const bad = results.filter((x) => !x.ok).map((x) => x.item);
   say(bad.length ? `${name} flow complete, check ${bad.join(", ")}` : `${name} flow complete`);
   return { ok: !bad.length, text: `${name} flow`, results };
@@ -459,8 +541,8 @@ function approachCallouts(once) {
   if (!descending || ra > 5000) return;
   if ((state.locValid ?? 0) > 0.5 && Math.abs(state.locDots ?? 9) < 2.4 && ra < 5000) once("loc", "Localizer alive");
   if ((state.gsValid ?? 0) > 0.5 && Math.abs(state.gsDots ?? 9) < 2.4 && ra < 5000) once("gs", "Glideslope alive");
-  if (ra < 1050 && ra > 950) { const p = stabilityProblems(); once("st1000", p.length ? `One thousand, not stabilized, ${p.join(", ")}` : "One thousand, stabilized"); }
-  if (ra < 550 && ra > 450) { const p = stabilityProblems(); once("st500", p.length ? `Five hundred, not stabilized, ${p.join(", ")}. Go around` : "Five hundred, stabilized"); }
+  if (ra < 1050 && ra > 950) { const p = stabilityProblems(); once("st1000", p.length ? `Not stabilized, ${p.join(", ")}` : "Stabilized"); } // the Zibo GPWS already says "one thousand"
+  if (ra < 550 && ra > 450) { const p = stabilityProblems(); once("st500", p.length ? `Not stabilized, ${p.join(", ")}. Go around` : "Stable"); } // and "five hundred"
   // continuous deviations below 1000 ft (each at most every 10 s)
   const nag = (k, text) => { if (!co.said.has(k)) { co.said.add(k); say(text); setTimeout(() => co.said.delete(k), 10000); } };
   if (ra < 1000 && ra > 50) {
@@ -473,21 +555,46 @@ function approachCallouts(once) {
 }
 
 // ---------- PM callouts and monitoring ----------
-const co = { phase: "idle", said: new Set(), lastGround: true, lastMcpAlt: 0 };
+// The flight phase (lib/fases.cjs) decides which callouts apply. The Zibo has its own first officer callouts
+// (80 knots, V1, rotate, positive rate) when laminar/b738/fmodpack/disable_fo_callout is 0; then the copilot stays
+// quiet on those so they are not said twice. Its "1000 to go" is commented out in the Zibo, so the copilot keeps it.
+const co = { phase: "preflight", mem: {}, said: new Set(), lastMcpAlt: 0, events: [] };
 const FLAP_LIMIT = { 1: 250, 2: 250, 5: 250, 10: 210, 15: 200, 25: 190, 30: 175, 40: 162 };
+// foCallouts in config.json: "copilot" (default) = the copilot always says them; "zibo" = never; "auto" = follow the
+// Zibo dataref. "auto" is not the default because a dataref missing in a Zibo build reads 0, which would mean
+// nobody calls V1 or rotate.
+const ziboSaysFoCallouts = () => CFG.foCallouts === "zibo" || (CFG.foCallouts === "auto" && state.ziboFoOff !== undefined && !(state.ziboFoOff >= 1));
+function phaseInput() {
+  const f = fma(state);
+  return { onGround: state.onGround, ias: state.ias, gs: state.gs, vs: state.vs, agl: (state.agl ?? 0) * 3.28084, alt: state.alt,
+    n1L: state.n1L, n1R: state.n1R, parkBrake: state.parkBrake, cruiseAlt: route ? Number(route.cruise) || 0 : 0,
+    toga: f && !(state.onGround >= 1) && (f.thrust === "GA" || f.pitch === "TO/GA") ? 1 : 0 };
+}
+function onPhase(from, to) {
+  co.events.push({ t: Date.now(), from, to }); if (co.events.length > 200) co.events.shift();
+  log("phase", PHASE_LABEL[to]);
+  if (to === "taxi_out" || to === "preflight" || to === "pushback" || to === "takeoff") co.said.clear();
+  if (to === "go_around") { co.said.clear(); say("Go around"); }
+  if (to === "taxi_in") setTimeout(saveFlight, 60000);
+}
 setInterval(() => {
   if (!state.connected || state.paused) return;
   const g = state.onGround >= 1, ias = state.ias ?? 0, agl = (state.agl ?? 0) * 3.28084;
   const once = (k, text) => { if (!co.said.has(k)) { co.said.add(k); say(text); } };
-  if (g && ias < 30) { co.said.clear(); co.phase = "ground"; }
-  if (co.phase === "ground" && g && ias >= 40 && (state.n1L ?? 0) > 70) co.phase = "takeoff";
+  const p = nextPhase(co.phase, phaseInput(), co.mem);
+  if (p !== co.phase) { const from = co.phase; co.phase = p; co.mem = {}; onPhase(from, p); }
   if (co.phase === "takeoff") {
     if (ias >= 40 && (state.n1L ?? 0) > 80 && (state.n1R ?? 0) > 80) once("thrust", "Thrust set");
-    if (ias >= 80) once("80", "Eighty knots");
-    if (state.v1 > 80 && ias >= state.v1) once("v1", "V one");
-    if (state.vr > 80 && ias >= state.vr) once("vr", "Rotate");
-    if (!g && (state.vs ?? 0) > 300 && agl > 30) { once("pr", "Positive rate"); co.phase = "airborne"; }
+    if (!ziboSaysFoCallouts()) {
+      if (ias >= 80) once("80", "Eighty knots");
+      if (state.v1 > 80 && ias >= state.v1) once("v1", "V one");
+      if (state.vr > 80 && ias >= state.vr) once("vr", "Rotate");
+      if (!g && (state.vs ?? 0) > 300 && agl > 30) once("pr", "Positive rate");
+    }
   }
+  // speedbrake check just after touchdown (the landing phase starts at 100 ft, before it)
+  if (co.phase === "landing" && g && !co.said.has("sbtd")) { co.said.add("sbtd"); setTimeout(() => say((state.sbLever ?? 0) > 0.5 || (state.speedbrake ?? 0) > 0.5 ? "Speedbrakes up" : "Speedbrakes not up"), 1200); }
+  if (co.phase === "landing" && g && ias < 62 && ias > 30) once("60", "Sixty knots");
   if (!g) {
     // one thousand to go (climb or descent towards MCP altitude)
     if (Math.round(state.mcpAlt) !== co.lastMcpAlt) { co.said.delete("1000"); co.lastMcpAlt = Math.round(state.mcpAlt); }
@@ -500,11 +607,8 @@ setInterval(() => {
     if (agl < 1000 && agl > 200 && (state.vs ?? 0) < -300 && !gearDown()) once("gear", "Gear not down");
     if (agl < 1500 && agl > 300 && (state.vs ?? 0) < -300 && gearDown() && Math.round(state.autobrake) <= 1) once("ab", "Autobrake not set");
     if (agl < 1500 && agl > 300 && (state.vs ?? 0) < -300 && gearDown() && !sbArmed()) once("sbarm", "Speedbrake not armed");
-    approachCallouts(once);
+    approachCallouts(once); // as before phase 2: it checks the descent and the radio altitude itself
   }
-  if (co.phase === "airborne" && g && !co.lastGround && ias > 60) { co.phase = "landing"; setTimeout(() => say((state.sbLever ?? 0) > 0.5 || (state.speedbrake ?? 0) > 0.5 ? "Speedbrakes up" : "Speedbrakes not up"), 1200); }
-  if (co.phase === "landing" && g && ias < 62) { once("60", "Sixty knots"); co.phase = "ground"; setTimeout(saveFlight, 60000); }
-  co.lastGround = g;
 }, 200);
 
 // ---------- SimBrief and METAR ----------
@@ -557,6 +661,7 @@ http.createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       const iv = setInterval(() => res.write(`data: ${JSON.stringify({ ...state, fps: state.framePeriod ? 1 / state.framePeriod : 0, flaps: flapsNow(),
         fma: seenNonZero(state, ["pfdSpd", "pfdHdg", "pfdAlt"]) ? fma(state) : null, gear: gearReal(), flapsReal: flapsReal(),
+        phase: co.phase, phaseLabel: PHASE_LABEL[co.phase], suggest: PHASE_SUGGEST[co.phase],
         autobrakeTxt: AUTOBRAKE[Math.round(state.autobrake ?? 1)], xpdrTxt: XPDR[Math.round(state.xpdrPos ?? 1)], cdu: cduText(), events: events.slice(-10), simVersionTxt: compat.describeVersion(state.simVersion), voiceBackend: voice.backend })}\n\n`), 250);
       req.on("close", () => clearInterval(iv)); return;
     }

@@ -24,10 +24,18 @@ $fixed = @(
   'transponder standby','transponder TA only','transponder TA RA','transponder T A R A','TCAS TA RA',
   'seatbelts on','seatbelts off','seatbelts auto','altimeter standard','set standard','start APU',
   'parking brake set','parking brake release',
-  'cancel','stop','disregard'
+  'cancel','stop','disregard',
+  # answers to the checklist challenges
+  'checked','check','set','completed','complete','closed and locked','locked','clear','confirmed','on','off',
+  'repeat','say again','skip','resume checklist','resume','continue checklist'
 )
-foreach ($n in 'before start','before takeoff','approach','landing','shutdown') { $fixed += "$n checklist" }
-foreach ($n in 'before start','before taxi','before takeoff','after takeoff','approach','after landing','shutdown') { $fixed += "$n flow" }
+foreach ($n in 'before start','before taxi','before takeoff','after takeoff','descent','approach','landing','shutdown','secure') { $fixed += "$n checklist" }
+foreach ($n in 'before start','before taxi','before takeoff','after takeoff','approach','landing','after landing','shutdown','secure') { $fixed += "$n flow" }
+# overhead
+$fixed += 'probe heat on','probe heat off','bleeds on','bleeds off','window heat on','window heat off','engine anti ice on','engine anti ice off',
+  'wing anti ice on','wing anti ice off','fuel pumps on','fuel pumps off','electric hydraulic pumps on','electric hydraulic pumps off',
+  'isolation valve auto','isolation valve open','isolation valve closed','packs auto','packs high','packs off',
+  'engine start switches continuous','engine start switches off','engine start switches flight','IRS nav','IRS align','IRS off'
 
 # SRGS XML grammar (stable with System.Speech): digits rule, numeric commands and fixed phrases.
 function X([string]$s) { [System.Security.SecurityElement]::Escape($s) }

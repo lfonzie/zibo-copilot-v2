@@ -19,6 +19,8 @@ const DEFAULTS = {
   // auto | windows | macos | linux | browser | none
   voice: { backend: "auto", windowsVoice: "Microsoft David Desktop" },
   flightsDir: path.join(ROOT, "flights"),
+  // Who says 80 knots, V1, rotate and positive rate: "copilot", "zibo" (the Zibo FO voice) or "auto" (Zibo dataref)
+  foCallouts: "copilot",
   // Pairing code for phones and tablets (created on first start, not in git). Delete it to unpair every device.
   accessFile: path.join(ROOT, "access-code.txt"),
 };
@@ -53,6 +55,7 @@ function fromEnv(env) {
   if (env.ZC_SIMBRIEF_ID) o.simbrief = { pilotId: env.ZC_SIMBRIEF_ID };
   if (env.ZC_VOICE) o.voice = { backend: env.ZC_VOICE };
   if (env.ZC_ACCESS_FILE) o.accessFile = env.ZC_ACCESS_FILE;
+  if (env.ZC_FO_CALLOUTS) o.foCallouts = env.ZC_FO_CALLOUTS;
   return o;
 }
 
