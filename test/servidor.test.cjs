@@ -289,6 +289,31 @@ test("copilot server against a fake X-Plane", async (t) => {
     v["sim/flightmodel/position/latitude"] = -23.43; v["sim/flightmodel/position/longitude"] = -46.47; v["sim/flightmodel/position/groundspeed"] = 0;
   });
 
+  await t.test("a critical voice command with low confidence waits for confirm or negative", async () => {
+    const v = sim.values; v["sim/cockpit2/controls/parking_brake_ratio"] = 1; await wait(300);
+    const send = async (text, confidence) => (await fetch(`http://127.0.0.1:${port}/api/cmd`, { method: "POST", body: JSON.stringify({ text, confidence }) })).json();
+    assert.deepStrictEqual(await send("parking brake release", 0.62), { ok: false, text: "Confirm, parking brake release?", confirm: true });
+    assert.strictEqual(v["sim/cockpit2/controls/parking_brake_ratio"], 1, "nothing moved yet");
+    assert.deepStrictEqual(await send("negative", 0.9), { ok: false, text: "Disregarded" });
+    assert.strictEqual(v["sim/cockpit2/controls/parking_brake_ratio"], 1);
+    await send("parking brake release", 0.6);
+    assert.deepStrictEqual(await send("affirmative", 0.85), { ok: true, text: "Parking brake released" });
+    assert.strictEqual(v["sim/cockpit2/controls/parking_brake_ratio"], 0);
+    assert.deepStrictEqual(await send("parking brake set", 0.95), { ok: true, text: "Parking brake set" }, "clear recognition: no confirmation");
+    // another command drops a pending confirmation: a later "confirm" does nothing
+    await send("parking brake release", 0.6); await send("landing lights on", 0.9);
+    const r = await send("confirm", 0.9); assert.notStrictEqual(r.text, "Parking brake released");
+    assert.strictEqual(v["sim/cockpit2/controls/parking_brake_ratio"], 1);
+    // "resume" drops it too; a "confirm" heard with low confidence does not run it
+    await send("parking brake release", 0.6); await send("resume", 0.9);
+    assert.notStrictEqual((await send("confirm", 0.9)).text, "Parking brake released");
+    await send("parking brake release", 0.6);
+    assert.notStrictEqual((await send("confirm", 0.5)).text, "Parking brake released");
+    assert.strictEqual(v["sim/cockpit2/controls/parking_brake_ratio"], 1);
+    const vs = await (await fetch(`http://127.0.0.1:${port}/api/voice-state`)).json();
+    assert.deepStrictEqual(Object.keys(vs).sort(), ["ptt", "recent", "speaking"]);
+  });
+
   await t.test("no command goes out when the sim stops answering", async () => {
     sim.setSilent(true); await wait(2500);
     const before = sim.received.dref.length + sim.received.cmnd.length;

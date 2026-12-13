@@ -14,6 +14,7 @@ const { parseAltimeter, altimeterReadback } = require("./lib/altimetro.cjs");
 const { fma } = require("./lib/fma.cjs");
 const { gearState, flapsActual, createSeen } = require("./lib/configuracao.cjs");
 const { createQueue } = require("./lib/fila.cjs");
+const { needsConfirm, CONFIRM, NEGATIVE } = require("./lib/fala.cjs");
 const { Logbook } = require("./lib/debrief.cjs");
 const EFB = require("./lib/efb.cjs");
 const { buildChecklists, runChecklist: runChecklistItems, RESPONSE: CK_RESPONSE, REPEAT: CK_REPEAT, SKIP: CK_SKIP } = require("./lib/checklists.cjs");
@@ -105,6 +106,8 @@ const BASE_REFS = {
   gearDep0: "sim/aircraft/parts/acf_gear_deploy[0]", gearDep1: "sim/aircraft/parts/acf_gear_deploy[1]", gearDep2: "sim/aircraft/parts/acf_gear_deploy[2]",
   flapDeg: "sim/flightmodel2/wing/flap1_deg[0]",
   gNormal: "sim/flightmodel/forces/g_nrml",
+  // push-to-talk held on a joystick button bound to copilot/push_to_talk (xlua helper)
+  ptt: "copilot/ptt",
   // Zibo FMC: distance to T/D (9999 or 0 without one) and to destination (B738.a_fms.lua)
   fmcTd: "laminar/B738/fms/vnav_td_dist", fmcDist: "laminar/B738/fms/dist_to_dest",
   // 0 = the Zibo first officer says 80 knots, V1, rotate and positive rate itself (B738.a_AXP_4_FMOD_logic.lua)
@@ -195,7 +198,8 @@ function log(kind, text) { events.push({ t: Date.now(), kind, text }); if (event
 const WARNING = /overspeed|gear not down|speedbrakes? not|autobrake not set|not stabilized|sink rate|glideslope$|localizer$/i;
 function say(text) {
   if (WARNING.test(text)) logbook.event("warning", text);
-  voice.speak(text); log("say", text);
+  // checklist and flow lines (a challenge may wait for the pilot's answer) and "Confirm, ...?" are never dropped as stale
+  voice.speak(text, { keep: !!ck.long || /^Confirm, /.test(text) }); log("say", text);
 }
 
 // ---------- Helpers ----------
@@ -292,15 +296,19 @@ const SIMPLE = [
 const norm = (raw) => String(raw || "").toLowerCase().replace(/[!?]/g, "").replace(/\s+/g, " ").trim().replace(/\.$/, "");
 const queue = createQueue({ maxPending: 3 });
 const LONG = /(checklist|flow|procedure)$/;
-async function handleCommand(raw) {
-  const t = norm(raw);
+let pendingConfirm = null; // { raw, t, at } a critical voice command heard with low confidence
+async function handleCommand(raw, confidence) {
+  let t = norm(raw);
+  if (pendingConfirm && Date.now() - pendingConfirm.at > 10000) pendingConfirm = null;
   if (/^(cancel|stop|disregard|belay that)$/.test(t)) {
+    pendingConfirm = null;
     // a checklist or flow announces its own "... cancelled"; anything else is confirmed here
     const long = ck.long; log("heard", t); const n = queue.cancel(); cancelWaitingChecklist(); const text = n ? "Cancelled" : "Nothing to cancel"; if (!n || !long) say(text); return { ok: n > 0, text };
   }
   // an answer to the checklist item being read ("checked", "set", "repeat", "skip") goes straight to it
   if (ck.waiting && (CK_RESPONSE.test(t) || CK_REPEAT.test(t) || CK_SKIP.test(t))) { log("heard", t); ck.waiting(t); return { ok: true, text: "Answer taken" }; }
   if (/^(resume|continue)( the)?( checklist)?$/.test(t)) {
+    pendingConfirm = null;
     if (!ck.last) { say("No checklist to resume"); return { ok: false, text: "No checklist to resume" }; }
     if (ck.long) { log("heard", t); const text = `Unable, ${ck.long} in progress`; say(text); return { ok: false, text, busy: true }; }
     const { name, at } = ck.last;
@@ -309,7 +317,14 @@ async function handleCommand(raw) {
     return res;
   }
   // during a checklist or flow other commands are refused at once instead of waiting minutes in the queue
-  if (ck.long) { log("heard", t); const text = `Unable, ${ck.long} in progress`; say(text); return { ok: false, text, busy: true }; }
+  if (ck.long) { pendingConfirm = null; log("heard", t); const text = `Unable, ${ck.long} in progress`; say(text); return { ok: false, text, busy: true }; }
+  // a critical voice command heard with low confidence is read back as "Confirm, ...?" and runs only on "confirm"
+  if (pendingConfirm && CONFIRM.test(t) && !(confidence < 0.7)) { log("heard", t); ({ raw, t } = pendingConfirm); pendingConfirm = null; }
+  else if (pendingConfirm && NEGATIVE.test(t)) { pendingConfirm = null; log("heard", t); say("Disregard"); return { ok: false, text: "Disregarded" }; }
+  else if (needsConfirm(t, confidence)) {
+    pendingConfirm = { raw, t, at: Date.now() }; log("heard", `${t} (${Math.round(confidence * 100)}%)`);
+    say(`Confirm, ${t}?`); return { ok: false, text: `Confirm, ${t}?`, confirm: true };
+  } else pendingConfirm = null; // any other command drops a pending confirmation
   const res = await queue.run((token) => runCommand(raw, false, token), /checklist$/.test(t) ? 300000 : LONG.test(t) ? 120000 : 10000);
   // "Busy" and "Timed out" are spoken here. A cancelled checklist/flow already said "... cancelled" and a command
   // dropped from the queue was covered by the "Cancelled" answer to the pilot's cancel, so nothing is said twice.
@@ -797,7 +812,9 @@ http.createServer(async (req, res) => {
         autobrakeTxt: AUTOBRAKE[Math.round(state.autobrake ?? 1)], xpdrTxt: XPDR[Math.round(state.xpdrPos ?? 1)], cdu: cduText(), events: events.slice(-10), simVersionTxt: compat.describeVersion(state.simVersion), voiceBackend: voice.backend })}\n\n`), 250);
       req.on("close", () => clearInterval(iv)); return;
     }
-    if (url.pathname === "/api/cmd" && req.method === "POST") return json(res, 200, await handleCommand((await body(req)).text));
+    if (url.pathname === "/api/cmd" && req.method === "POST") { const b = await body(req); return json(res, 200, await handleCommand(b.text, b.confidence == null || !Number.isFinite(Number(b.confidence)) ? undefined : Number(b.confidence))); }
+    // for the PC voice listener: is the copilot talking (ignore what the microphone hears) and is the joystick PTT held
+    if (url.pathname === "/api/voice-state") return json(res, 200, { speaking: voice.speaking(), ptt: state.ptt >= 1, recent: voice.recent().map((x) => x.toLowerCase().replace(/[!?.,]/g, "").replace(/\s+/g, " ").trim()) });
     if (url.pathname === "/api/overhead/layout") return json(res, 200, OVH.layout());
     if (url.pathname === "/api/efb") return json(res, 200, efbNow());
     if (url.pathname === "/api/briefing") return json(res, route ? 200 : 404, (await briefing()) || { ok: false, text: "Load a SimBrief plan first" });

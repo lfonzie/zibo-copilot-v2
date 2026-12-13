@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased: phase 6a on the open source layout (13/12/2026)
+
+* Phase 6a (old pull request #14: voice) moved into `src/lib/fala.cjs`, `src/voice.cjs`, `src/server.cjs` and
+  `scripts/windows/`. Details in `docs/VOZ.md`.
+* Speech priority queue in `src/voice.cjs` for the Windows, macOS and Linux voices: warnings first, then callouts, then
+  readbacks; a readback that waited more than 8 s is dropped, and a warning already waiting is not queued twice. The
+  browser voice is unchanged.
+* Windows voice: `voice.windowsVoice` is now `auto` (OneCore "Microsoft Mark" through WinRT, "Microsoft David" as
+  fallback) or a voice name. `tts.ps1` answers "done" after each line; `tts.ps1 -Test` checks the voice silently.
+* Critical voice commands heard with low confidence (under 0.80) are read back as "Confirm, gear up?" and run only on
+  "confirm" within 10 s ("negative" or any other command drops them). Typed and app commands are not asked.
+* The PC listener drops a phrase equal to one the copilot said in the last 6 s (`/api/voice-state`).
+* Push-to-talk on a joystick button: the xlua helper creates `copilot/push_to_talk` and `copilot/ptt`; the PC key can be
+  changed (`voice-ptt.ps1 -PttKey`).
+
 ## Unreleased: phase 5b on the open source layout (13/12/2026)
 
 * Phase 5b (old pull request #13: EFB) moved into `src/lib/efb.cjs`, `src/server.cjs` and `public/index.html`.

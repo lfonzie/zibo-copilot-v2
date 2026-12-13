@@ -98,5 +98,13 @@ function cp_update()
   cp_len[45] = string.len(cp_l45 or "")
   cp_len[46] = string.len(cp_l46 or "")
 end
+-- Push-to-talk for the copilot voice: bind a joystick button to "copilot/push_to_talk" in X-Plane
+-- (Settings, Joystick, button, Copilot). While held, copilot/ptt is 1; scripts/windows/voice-ptt.ps1 listens while it is 1.
+-- It changes nothing in the aircraft.
+cp_ptt = create_dataref("copilot/ptt", "number")
+function cp_ptt_cmd(phase, duration)
+  if phase == 0 then cp_ptt = 1 elseif phase == 2 then cp_ptt = 0 end
+end
+create_command("copilot/push_to_talk", "Copilot: push to talk (hold)", cp_ptt_cmd)
 function after_physics() cp_update() end
 function after_replay() cp_update() end

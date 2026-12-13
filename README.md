@@ -15,7 +15,7 @@ It runs next to the simulator and gives you a web app (desktop, tablet or phone)
 
 ## How it works
 
-The copilot is a small Node.js server that talks to X-Plane over the official UDP interface (port 49000: RREF, CMND, DREF). The UDP interface is the same in X-Plane 11 and 12, so **no X-Plane plugin is needed** and nothing is installed inside the simulator except one optional read-only xlua helper for the CDU mirror.
+The copilot is a small Node.js server that talks to X-Plane over the official UDP interface (port 49000: RREF, CMND, DREF). The UDP interface is the same in X-Plane 11 and 12, so **no X-Plane plugin is needed** and nothing is installed inside the simulator except one optional xlua helper for the CDU mirror and the joystick push-to-talk (it reads the CDU and creates only its own `copilot/push_to_talk` command and `copilot/ptt` dataref).
 
 ```
 X-Plane 11/12 + Zibo  <-- UDP 49000 -->  src/server.cjs  <-- HTTP 8790 -->  browser (PC, tablet, phone)
@@ -40,7 +40,7 @@ npm start
 
 Open http://localhost:8790 and load the Zibo in X-Plane.
 
-For the CDU mirror, copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<your Zibo folder>/plugins/xlua/scripts/` (again after each Zibo update).
+For the CDU mirror and joystick push-to-talk, copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<your Zibo folder>/plugins/xlua/scripts/` (again after each Zibo update).
 
 ## Settings (`config.json`)
 
@@ -52,6 +52,7 @@ For the CDU mirror, copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<
 | `xplane.dir` | auto | X-Plane folder (for SimBrief plans). Auto-detect looks for X-Plane 12 first, then 11 |
 | `simbrief.pilotId` | empty | Your SimBrief Pilot ID (Account > Pilot ID) |
 | `voice.backend` | `auto` | `windows`, `macos`, `linux` (espeak-ng), `browser`, or `none` |
+| `voice.windowsVoice` | `auto` | Windows voice: `auto` (Microsoft Mark, else Microsoft David) or a voice name |
 
 | `foCallouts` | `copilot` | Who says 80 knots, V1, rotate and positive rate: `copilot`, `zibo` (the Zibo first officer voice) or `auto` (follows the Zibo setting) |
 | `accessFile` | `access-code.txt` | Pairing code for phones and tablets, created on first start (not in git) |
@@ -65,7 +66,7 @@ With `bindAddress` set to `0.0.0.0`, the server window prints a pairing link (`h
 ## Voice
 
 - **Callouts (copilot speaking):** system voice on Windows, macOS and Linux, or the browser voice.
-- **Your commands:** push-to-talk button in the app (browser speech recognition), or on Windows the offline listener `scripts/windows/voice-ptt.ps1` (hold Right Ctrl, works with X-Plane full screen).
+- **Your commands:** push-to-talk button in the app (browser speech recognition), or on Windows the offline listener `scripts/windows/voice-ptt.ps1` (hold Right Ctrl or another key with `-PttKey`, or a joystick button bound in X-Plane to `copilot/push_to_talk`; works with X-Plane full screen). Critical commands heard unclearly (gear, flaps, parking brake release...) are read back as "Confirm, ...?": answer "confirm" or "negative". See `docs/VOZ.md`.
 - On iPhone/iPad, Safari only allows the microphone on HTTPS pages, so phone voice needs a local certificate (planned).
 
 ## X-Plane 11 and 12
@@ -78,7 +79,7 @@ See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). The copilot reads the X-Plan
 src/            server, config, X-Plane version compatibility, voice
 public/         the web app (single page)
 profiles/       per X-Plane version dataref/command overrides
-aircraft/xlua/  optional read-only xlua helper for the CDU mirror
+aircraft/xlua/  optional xlua helper: CDU mirror and joystick push-to-talk
 scripts/windows start script, Windows voice in/out
 tools/          xpudp.cjs (read datarefs, send commands from the terminal)
 tools/xp11-navdata  optional: US nav data from the public FAA CIFP for X-Plane 11

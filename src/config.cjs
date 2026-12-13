@@ -17,7 +17,7 @@ const DEFAULTS = {
   },
   simbrief: { pilotId: "" },
   // auto | windows | macos | linux | browser | none
-  voice: { backend: "auto", windowsVoice: "Microsoft David Desktop" },
+  voice: { backend: "auto", windowsVoice: "auto" },
   flightsDir: path.join(ROOT, "flights"),
   // Files the copilot can rebuild (airport index)
   cacheDir: path.join(ROOT, "cache"),

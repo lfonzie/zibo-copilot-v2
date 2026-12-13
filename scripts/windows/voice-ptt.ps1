@@ -1,7 +1,10 @@
 # Copilot PC voice: offline Windows speech recognition (en-US) with a closed 737 phraseology grammar.
 # Works with X-Plane in full screen: hold RIGHT CTRL to talk, or start the phrase with "copilot".
 # Each recognised phrase goes to the copilot server (http://localhost:8790/api/cmd), which acts and reads back.
-param([double]$MinConfidence = 0.55, [string]$Server = 'http://localhost:8790')
+# -PttKey: virtual key code of the PC push-to-talk key (default 0xA3 = RIGHT CTRL). A joystick button bound in X-Plane to
+# "copilot/push_to_talk" (xlua helper) works too. Critical commands heard with low confidence are read back as
+# "Confirm, ...?" by the server: answer "confirm" or "negative".
+param([double]$MinConfidence = 0.55, [string]$Server = 'http://localhost:8790', [int]$PttKey = 0xA3)
 Add-Type -AssemblyName System.Speech
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -27,7 +30,9 @@ $fixed = @(
   'cancel','stop','disregard',
   # answers to the checklist challenges
   'checked','check','set','completed','complete','closed and locked','locked','clear','confirmed','on','off',
-  'repeat','say again','skip','resume checklist','resume','continue checklist'
+  'repeat','say again','skip','resume checklist','resume','continue checklist',
+  # answer to "Confirm, gear up?"
+  'confirm','affirmative','negative'
 )
 foreach ($n in 'before start','before taxi','before takeoff','after takeoff','descent','approach','landing','shutdown','secure') { $fixed += "$n checklist" }
 foreach ($n in 'before start','before taxi','before takeoff','after takeoff','approach','landing','after landing','shutdown','secure') { $fixed += "$n flow" }
@@ -74,18 +79,25 @@ try { $rec.SetInputToDefaultAudioDevice() } catch { Write-Host 'No microphone fo
 Register-ObjectEvent -InputObject $rec -EventName SpeechRecognized -SourceIdentifier 'fala' | Out-Null
 $rec.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
 Write-Host 'Copilot voice ready: hold RIGHT CTRL and talk, or say "copilot ..."'
-$segurando = $false
+$segurando = $false; $joy = $false; $ultimaConsulta = [DateTime]::MinValue
+function Estado-Voz { try { Invoke-RestMethod "$Server/api/voice-state" -TimeoutSec 1 } catch { $null } }
 while ($true) {
-  $tecla = ([Tecla]::GetAsyncKeyState(0xA3) -band 0x8000) -ne 0   # VK_RCONTROL
+  # joystick PTT (copilot/ptt from X-Plane), asked to the server 5 times a second
+  if (([DateTime]::Now - $ultimaConsulta).TotalMilliseconds -gt 200) { $ultimaConsulta = [DateTime]::Now; $st = Estado-Voz; $joy = [bool]($st -and $st.ptt) }
+  $tecla = ((([Tecla]::GetAsyncKeyState($PttKey) -band 0x8000) -ne 0) -or $joy)
   if ($tecla -ne $segurando) { $segurando = $tecla; $gramPtt.Enabled = $tecla; if ($tecla) { [console]::Beep(880, 60) } }
   $e = Wait-Event -SourceIdentifier 'fala' -Timeout 0.05
   if ($e) {
     $r = $e.SourceEventArgs.Result; Remove-Event -EventIdentifier $e.EventIdentifier
     $texto = $r.Text -replace '^copilot\s+', ''
     if ($r.Confidence -lt $MinConfidence) { Write-Host ("ignored ({0:N2}): {1}" -f $r.Confidence, $texto); continue }
+    # the microphone may hear the copilot itself: a phrase equal to one the copilot said in the last 6 s is dropped
+    $st = Estado-Voz; $norm = ($texto.ToLower() -replace '[!?.,]', '' -replace '\s+', ' ').Trim()
+    # cancel words always go through: the copilot may have just said "Disregard" itself
+    if ($st -and $norm -notmatch '^(cancel|stop|disregard)$' -and @($st.recent) -contains $norm) { Write-Host ("ignored, the copilot's own voice: {0}" -f $texto); continue }
     Write-Host ("heard ({0:N2}): {1}" -f $r.Confidence, $texto)
     # Sent without waiting for the answer: while a flow or checklist runs the listener must still hear "cancel".
     # The server reads back out loud; a WebClient per phrase because one WebClient takes one request at a time.
-    try { $wc = New-Object System.Net.WebClient; $wc.Headers['Content-Type'] = 'application/json'; $wc.UploadStringAsync([uri]"$Server/api/cmd", 'POST', (@{ text = $texto } | ConvertTo-Json)) } catch { Write-Host "server error: $($_.Exception.Message)" }
+    try { $wc = New-Object System.Net.WebClient; $wc.Headers['Content-Type'] = 'application/json'; $wc.UploadStringAsync([uri]"$Server/api/cmd", 'POST', (@{ text = $texto; confidence = [math]::Round($r.Confidence, 2) } | ConvertTo-Json)) } catch { Write-Host "server error: $($_.Exception.Message)" }
   }
 }

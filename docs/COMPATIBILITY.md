@@ -35,6 +35,7 @@ Keys under `datarefs` are the names in `BASE_REFS` in `src/server.cjs`. Only lis
 | Flows | verified | to verify |
 | PM callouts and approach monitor | verified | to verify |
 | CDU mirror (xlua helper) | verified | to verify |
+| Joystick push-to-talk (xlua helper `copilot/push_to_talk`) | to verify | to verify |
 | MCP panel | verified | to verify |
 | SimBrief into FMC | verified | to verify |
 | US nav data tools (`tools/xp11-navdata`) | XP11 only | not needed (XP12 accepts current cycles) |

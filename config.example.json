@@ -3,5 +3,5 @@
   "bindAddress": "127.0.0.1",
   "xplane": { "host": "127.0.0.1", "port": 49000, "dir": "" },
   "simbrief": { "pilotId": "" },
-  "voice": { "backend": "auto", "windowsVoice": "Microsoft David Desktop" }
+  "voice": { "backend": "auto", "windowsVoice": "auto" }
 }
