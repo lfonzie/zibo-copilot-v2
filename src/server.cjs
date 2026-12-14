@@ -52,6 +52,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- Simulator connection: UDP (default, X-Plane 11 and 12) or the X-Plane 12 web API ----------
 // (src/lib/sim-xp11.cjs, src/lib/sim-xp12.cjs; nothing else talks to the simulator directly)
+if (!["udp", "webapi"].includes(CFG.xplane.transport)) console.warn(`xplane.transport "${CFG.xplane.transport}" is not "udp" or "webapi": using UDP`);
 const sim = CFG.xplane.transport === "webapi"
   ? require("./lib/sim-xp12.cjs").createXp12({ host: XP.host, port: CFG.xplane.webApiPort, log: (t) => console.warn(t) })
   : require("./lib/sim-xp11.cjs").createXp11({ host: XP.host, port: XP.port });
@@ -329,7 +330,7 @@ async function handleCommand(raw, confidence) {
   if (/^(cancel|stop|disregard|belay that)$/.test(t)) {
     pendingConfirm = null;
     // a checklist or flow announces its own "... cancelled"; anything else is confirmed here
-    const long = ck.long; log("heard", t); const n = queue.cancel(); cancelWaitingChecklist(); const text = n ? "Cancelled" : "Nothing to cancel"; if (!n || !long) say(text); return { ok: n > 0, text };
+    const long = ck.long; log("heard", t); const n = queue.cancel(); cancelWaitingChecklist(); voice.flush(); const text = n ? "Cancelled" : "Nothing to cancel"; if (!n || !long) say(text); return { ok: n > 0, text };
   }
   // an answer to the checklist item being read ("checked", "set", "repeat", "skip") goes straight to it
   if (ck.waiting && (CK_RESPONSE.test(t) || CK_REPEAT.test(t) || CK_SKIP.test(t))) { log("heard", t); ck.waiting(t); return { ok: true, text: "Answer taken" }; }
@@ -345,6 +346,8 @@ async function handleCommand(raw, confidence) {
   // during a checklist or flow other commands are refused at once instead of waiting minutes in the queue
   if (ck.long) { pendingConfirm = null; log("heard", t); const text = `Unable, ${ck.long} in progress`; say(text); return { ok: false, text, busy: true }; }
   // a critical voice command heard with low confidence is read back as "Confirm, ...?" and runs only on "confirm"
+  // a "confirm" heard while the question is still being spoken is most likely the microphone hearing the copilot
+  if (pendingConfirm && CONFIRM.test(t) && voice.saying(`Confirm, ${pendingConfirm.t}?`)) { log("heard", `${t} (ignored: question still being asked)`); return { ok: false, text: "Wait for the question" }; }
   if (pendingConfirm && CONFIRM.test(t) && !(confidence < 0.7)) { log("heard", t); ({ raw, t } = pendingConfirm); pendingConfirm = null; }
   else if (pendingConfirm && NEGATIVE.test(t)) { pendingConfirm = null; log("heard", t); say("Disregard"); return { ok: false, text: "Disregarded" }; }
   else if (needsConfirm(t, confidence)) {
@@ -374,7 +377,7 @@ async function runCommand(raw, quiet = false, token = { cancelled: false }) {
     if (!aptIndex) return r("Unable, airport maps still loading", false);
     const near = AP.nearest(aptIndex, state.lat, state.lon, 1)[0]; if (!near || near.nm > 5) return r("Unable, no airport here", false);
     const ap = AP.readAirport(aptIndex, near.icao), names = [...new Set(ap.taxi.edges.map((e) => e[2]).filter(Boolean))];
-    const via = TAXI.resolveNames(p.via, names), unknown = via.filter((v) => !names.includes(v));
+    const via = TAXI.resolveNames(p.via, names, p.breaks), unknown = via.filter((v) => !names.includes(v));
     if (unknown.length) return r(`Unable, no taxiway ${unknown.join(", ")} at ${near.icao}`, false);
     const res = TAXI.findRoute(ap.taxi, [state.lat, state.lon], via, p.hold);
     if (!res.ok) return r(res.text, false);
@@ -759,7 +762,8 @@ setInterval(() => {
 // ---------- SimBrief and METAR ----------
 // the last SimBrief plan is kept, so a server restart in the middle of a flight keeps the route, EFB and debrief plan
 const ROUTE_FILE = process.env.ZC_ROUTE_FILE || path.join(CFG.cacheDir, "route.json");
-let route = (() => { try { return JSON.parse(fs.readFileSync(ROUTE_FILE, "utf8")); } catch { return null; } })();
+// a plan saved more than 24 h ago belongs to another flight: it is not reloaded (it would drive phases and the debrief)
+let route = (() => { try { if (Date.now() - fs.statSync(ROUTE_FILE).mtimeMs > 24 * 3600000) return null; return JSON.parse(fs.readFileSync(ROUTE_FILE, "utf8")); } catch { return null; } })();
 async function fetchSimbrief() {
   if (!PILOT_ID) throw new Error("No SimBrief Pilot ID: set simbrief.pilotId in config.json");
   if (!XP_DIR) throw new Error("X-Plane folder not found: set xplane.dir in config.json");
@@ -790,7 +794,7 @@ async function fetchSimbrief() {
 async function metar(ids) {
   const clean = String(ids).toUpperCase().split(/[,\s]+/).filter((x) => /^[A-Z0-9]{3,4}$/.test(x)).slice(0, 4).join(",");
   if (!clean) return [];
-  const r = await fetch(`https://aviationweather.gov/api/data/metar?ids=${clean}&format=json&taf=true`);
+  const r = await fetch(`https://aviationweather.gov/api/data/metar?ids=${clean}&format=json&taf=true`, { signal: AbortSignal.timeout(8000) });
   const j = await r.json();
   return j.map((x) => ({ id: x.icaoId, raw: x.rawOb, taf: x.rawTaf || "", altim: x.altim, wind: `${x.wdir}/${x.wspd}`, decoded: EFB.decodeMetar(x) }));
 }
@@ -801,30 +805,45 @@ const HELPER_SRC = path.join(__dirname, "..", "aircraft", "xlua", "copilot_cdu",
 const HELPER_DST = ZIBO_DIR ? path.join(ZIBO_DIR, "plugins", "xlua", "scripts", "copilot_cdu", "copilot_cdu.lua") : null;
 const sha = (f) => { try { return require("node:crypto").createHash("sha1").update(fs.readFileSync(f)).digest("hex"); } catch { return null; } };
 // The xlua helper (CDU line lengths, joystick push-to-talk) lives inside the Zibo folder: a Zibo update deletes it
-function helperStatus() { if (!HELPER_DST) return "nozibo"; const dst = sha(HELPER_DST); return dst == null ? "missing" : dst === sha(HELPER_SRC) ? "installed" : "outdated"; }
+const HELPER_SHA = sha(HELPER_SRC);
+function helperStatus() { if (!HELPER_DST) return "nozibo"; const dst = sha(HELPER_DST); return dst == null ? "missing" : dst === HELPER_SHA ? "installed" : "outdated"; }
 function installHelper() {
+  // only into a real Zibo folder (a mistyped xplane.ziboDir must not create folders)
+  if (!fs.existsSync(path.join(ZIBO_DIR, "b738.acf"))) throw new Error(`No b738.acf in ${ZIBO_DIR}: check xplane.ziboDir`);
+  if (helperStatus() === "installed") return "installed";
   fs.mkdirSync(path.dirname(HELPER_DST), { recursive: true });
-  if (fs.existsSync(HELPER_DST)) fs.copyFileSync(HELPER_DST, `${HELPER_DST}.bak-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`);
+  // a backup per install, to the second, so a second install on the same day keeps the first backup
+  if (fs.existsSync(HELPER_DST)) fs.copyFileSync(HELPER_DST, `${HELPER_DST}.bak-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}`);
   fs.copyFileSync(HELPER_SRC, HELPER_DST); return helperStatus();
 }
 let voiceListenerSeen = 0;
 function health() {
-  const age = state.lastUpdate ? Date.now() - state.lastUpdate : null;
+  const age = state.lastUpdate ? Date.now() - state.lastUpdate : null, helper = helperStatus();
+  // live check (not latched): over UDP a missing dataref reads 0, and the Zibo MCP altitude window is never 0
+  const zibo = fresh() && Number(state.mcpAlt) > 0;
+  const airports = aptIndex ? Object.keys(aptIndex).length : 0;
   const items = [
     { id: "sim", label: "X-Plane data", ok: fresh(), text: fresh() ? `${sim.kind === "xp12" ? "web API" : "UDP"}, ${compat.describeVersion(state.simVersion)}, ${Math.round(state.framePeriod ? 1 / state.framePeriod : 0)} fps` : age == null ? "no data yet: is X-Plane running?" : `no data for ${Math.round(age / 1000)} s` },
-    // over UDP a missing dataref reads 0, so the Zibo counts as loaded once its MCP altitude has been seen non-zero
-    { id: "zibo", label: "Zibo loaded", ok: seenNonZero(state, ["mcpAlt"]), text: seenNonZero(state, ["mcpAlt"]) ? "Zibo datarefs answering" : "no Zibo datarefs (another aircraft, or still loading)" },
-    { id: "helper", label: "Copilot xlua helper", ok: helperStatus() === "installed", text: { installed: "installed in the Zibo", missing: "missing (a Zibo update removes it): CDU and joystick PTT need it", outdated: "older version in the Zibo", nozibo: "Zibo folder not found: set xplane.dir (or xplane.ziboDir)" }[helperStatus()], fix: ["missing", "outdated"].includes(helperStatus()) ? "helper" : null },
-    { id: "voice", label: "PC voice listener", ok: Date.now() - voiceListenerSeen < 5000, text: Date.now() - voiceListenerSeen < 5000 ? "listening" : "not running (Windows: scripts/windows/start.cmd or voice-ptt.ps1)" },
-    { id: "airports", label: "Airport maps", ok: !!aptIndex, text: aptIndex ? `${Object.keys(aptIndex).length} airports indexed` : "building the index" },
+    // over UDP a missing dataref reads 0, so the Zibo counts as loaded while its MCP altitude reads non-zero (to verify at cold and dark)
+    { id: "zibo", label: "Zibo loaded", ok: zibo, text: zibo ? `Zibo datarefs answering${ZIBO_DIR ? ` (${path.basename(ZIBO_DIR)})` : ""}` : "no Zibo datarefs (another aircraft, or still loading)" },
+    { id: "helper", label: "Copilot xlua helper", ok: helper === "installed", text: { installed: "installed in the Zibo", missing: "missing (a Zibo update removes it): CDU and joystick PTT need it", outdated: "older version in the Zibo", nozibo: "Zibo folder not found: set xplane.dir (or xplane.ziboDir)" }[helper], fix: ["missing", "outdated"].includes(helper) ? "helper" : null },
+    // the PC listener exists only on Windows: elsewhere it is shown but does not count against the status
+    { id: "voice", label: "PC voice listener", ok: Date.now() - voiceListenerSeen < 5000, optional: process.platform !== "win32",
+      text: Date.now() - voiceListenerSeen < 5000 ? "listening" : process.platform === "win32" ? "not running (scripts/windows/start.cmd or voice-ptt.ps1)" : "Windows only; use the push-to-talk button in the app" },
+    { id: "airports", label: "Airport maps", ok: airports > 0, text: aptIndex ? (airports ? `${airports} airports indexed` : "no airports found: check xplane.dir") : XP_DIR ? "building the index" : "off: set xplane.dir" },
     { id: "plan", label: "SimBrief plan", ok: !!route, text: route ? `${route.orig}-${route.dest}` : "none loaded" },
   ];
-  return { ok: items.every((x) => x.ok), uptimeMin: Math.round((Date.now() - STARTED) / 60000), adapter: sim.kind, items, airac: AIRAC,
+  return { ok: items.every((x) => x.ok || x.optional), uptimeMin: Math.round((Date.now() - STARTED) / 60000), adapter: sim.kind, items, airac: AIRAC,
     speaking: voice.speaking(), logbook: logbook.list(1)[0]?.id ?? 0 };
 }
 
 // ---------- EFB: progress, ETA, T/D, fuel, briefing, AIRAC (lib/efb.cjs) ----------
-const AIRAC = (() => { try { return XP_DIR ? EFB.airacRegions(fs.readFileSync(path.join(XP_DIR, "Custom Data", "earth_fix.dat"), "latin1").slice(0, 600)) : []; } catch { return []; } })();
+// only the header of earth_fix.dat (the file is tens of MB)
+const AIRAC = (() => { try {
+  if (!XP_DIR) return [];
+  const fd = fs.openSync(path.join(XP_DIR, "Custom Data", "earth_fix.dat"), "r"), b = Buffer.alloc(600);
+  try { return EFB.airacRegions(b.toString("latin1", 0, fs.readSync(fd, b, 0, 600, 0))); } finally { fs.closeSync(fd); }
+} catch { return []; } })();
 function efbNow() {
   const pos = { lat: state.lat, lon: state.lon }, prog = route ? EFB.progress(route.points, pos) : null;
   const gsKt = (state.gs ?? 0) * 1.944;
@@ -851,7 +870,7 @@ async function briefing() {
     const end = pick ? pick.ids.indexOf(rwyId) : -1;
     return { icao, name: a?.name ?? null, elev: a?.elev ?? null, transAlt: a?.transAlt ?? null, transLevel: a?.transLevel ?? null, runway: rwyId,
       runwayInfo: pick ? { hdg: pick.hdg[end], lengthM: pick.lengthM, widthM: pick.widthM } : null,
-      wind: pick && w ? EFB.windComponents(pick.hdg[end], w.wind.dir, w.wind.gust || w.wind.kt) : null, metar: w, runways: rwys };
+      wind: pick && w ? EFB.windComponents(pick.hdg[end], w.wind.dir, w.wind.kt, w.wind.gust) : null, metar: w, runways: rwys };
   };
   return { departure: side(route.orig, route.briefing?.origRwy), arrival: side(route.dest, route.briefing?.destRwy), alternate: route.briefing?.alternate,
     procedures: route.briefing?.procedures || [], enrouteMin: route.briefing?.enrouteSec ? Math.round(route.briefing.enrouteSec / 60) : null, cruise: route.cruise,
@@ -884,7 +903,6 @@ http.createServer(async (req, res) => {
       req.on("close", () => clearInterval(iv)); return;
     }
     if (url.pathname === "/api/cmd" && req.method === "POST") { const b = await body(req); return json(res, 200, await handleCommand(b.text, b.confidence == null || !Number.isFinite(Number(b.confidence)) ? undefined : Number(b.confidence))); }
-    // for the PC voice listener: is the copilot talking (ignore what the microphone hears) and is the joystick PTT held
     if (url.pathname === "/api/health") return json(res, 200, health());
     // Zibo textures for the app's CDU and overhead look, read from the local X-Plane install at runtime (never copied
     // into the repository: they belong to the Zibo/Laminar). Only these files are served.
@@ -901,6 +919,7 @@ http.createServer(async (req, res) => {
       if (!ZIBO_DIR) return json(res, 404, { ok: false, text: "Zibo folder not found: set xplane.dir (or xplane.ziboDir) in config.json" });
       try { const st = installHelper(); return json(res, 200, { ok: st === "installed", text: st === "installed" ? "Helper installed. Reload the aircraft in X-Plane to load it." : st }); } catch (e) { return json(res, 500, { ok: false, text: e.message }); }
     }
+    // for the PC voice listener: is the copilot talking (ignore what the microphone hears) and is the joystick PTT held
     if (url.pathname === "/api/voice-state") voiceListenerSeen = Date.now();
     if (url.pathname === "/api/voice-state") return json(res, 200, { speaking: voice.speaking(), ptt: state.ptt >= 1, recent: voice.recent().map((x) => x.toLowerCase().replace(/[!?.,]/g, "").replace(/\s+/g, " ").trim()) });
     if (url.pathname === "/api/overhead/layout") return json(res, 200, OVH.layout());

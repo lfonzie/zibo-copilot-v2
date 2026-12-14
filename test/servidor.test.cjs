@@ -277,6 +277,14 @@ test("copilot server against a fake X-Plane", async (t) => {
     assert.ok(!sim.received.cmnd.slice(sent).some((c) => /pack/.test(c)));
   });
 
+  await t.test("briefing from the saved plan (weather may be unavailable offline)", async () => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/briefing`);
+    assert.strictEqual(r.status, 200);
+    const b = await r.json();
+    assert.strictEqual(b.departure.icao, "SBGR"); assert.strictEqual(b.departure.runway, "09L");
+    assert.strictEqual(b.arrival.icao, "SBRJ"); assert.strictEqual(b.alternate, "SBGL"); assert.strictEqual(b.enrouteMin, 45);
+  });
+
   await t.test("EFB: progress on the saved plan, FMC T/D when the Zibo has one, AIRAC", async () => {
     const v = sim.values;
     Object.assign(v, { "sim/flightmodel/position/latitude": -23.21, "sim/flightmodel/position/longitude": -45.06, "sim/flightmodel/position/groundspeed": 220, "sim/flightmodel/weight/m_fuel_total": 5100,

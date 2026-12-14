@@ -510,8 +510,10 @@ map.on('dragstart', () => setFollow(false)); $('follow').onclick = () => setFoll
 async function drawHealth() {
   const h = await fetch('/api/health').then(r => r.ok ? r.json() : null).catch(() => null); if (!h) return;
   $('health').innerHTML = h.items.map(x => `<div><i class="${x.ok ? '' : 'no'}"></i><span>${esc(x.label)}<small>${esc(x.text)}</small>${x.fix === 'helper' && location.hostname.match(/^(localhost|127\.0\.0\.1)$/) ? '<button class="q" data-fix="helper">Install the helper in the Zibo</button>' : ''}</span></div>`).join('');
-  $('health').querySelectorAll('[data-fix]').forEach(b => b.onclick = async () => { b.disabled = true; const r = await post('/api/helper/install', {}); b.textContent = r.text || 'Done'; });
+  if (healthMsg) $('health').insertAdjacentHTML('beforeend', `<div><span><small>${esc(healthMsg)}</small></span></div>`);
+  $('health').querySelectorAll('[data-fix]').forEach(b => b.onclick = async () => { b.disabled = true; const r = await post('/api/helper/install', {}).catch(() => ({ text: 'No answer' })); healthMsg = r.text || 'Done'; drawHealth(); });
 }
+let healthMsg = ''; // the answer of the last "Install the helper", kept across the 5 s redraws
 drawHealth(); setInterval(drawHealth, 5000);
 // EFB: progress (every 2 s while the Plan tab is open), briefing on demand, AIRAC
 const hhmm = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
@@ -535,9 +537,9 @@ async function drawBriefing() {
     return `<div class="brf"><h3>${esc(s.icao)}<small>${esc(title)} · ${esc(s.name || '')}</small></h3><table>
       <tr><td>Elevation</td><td>${s.elev ?? '--'} ft</td></tr>
       <tr><td>Runway (planned)</td><td>${esc(s.runway || '--')}${r ? ` · ${String(r.hdg).padStart(3, '0')}° true · ${ft(r.lengthM)}` : ''}</td></tr>
-      <tr><td>Wind on the runway</td><td>${c ? `${c.head >= 0 ? 'head' : 'tail'} ${Math.abs(c.head)} kt, cross ${Math.abs(c.cross)} kt from the ${c.cross >= 0 ? 'right' : 'left'}` : '--'}</td></tr>
+      <tr><td>Wind on the runway</td><td>${c ? `${c.head >= 0 ? 'head' : 'tail'} ${Math.abs(c.head)} kt, cross ${Math.abs(c.cross)} kt from the ${c.cross >= 0 ? 'right' : 'left'}${c.gust ? ' (with gust)' : ''}` : '--'}</td></tr>
       <tr><td>Transition</td><td>${s.transAlt ? `altitude ${s.transAlt} ft` : '--'}${s.transLevel ? `, level ${s.transLevel} ft` : ''}</td></tr>
-      <tr><td>Weather</td><td>${w ? `<span class="cat ${w.category}">${w.category}</span> ${w.wind.vrb ? 'VRB' : String(w.wind.dir).padStart(3, '0')}/${w.wind.kt}${w.wind.gust ? 'G' + w.wind.gust : ''} kt, vis ${w.visSm ?? '--'} sm, ceiling ${w.ceiling ?? 'none'}` : 'no METAR'}</td></tr>
+      <tr><td>Weather</td><td>${w ? `<span class="cat ${w.category}">${w.category}</span> ${w.wind.vrb ? 'VRB' : w.wind.dir == null ? '---' : String(w.wind.dir).padStart(3, '0')}/${w.wind.kt}${w.wind.gust ? 'G' + w.wind.gust : ''} kt, vis ${w.visSm ?? '--'} sm, ceiling ${w.ceiling ?? 'none'}` : 'no METAR'}</td></tr>
       <tr><td>QNH</td><td>${w?.qnh ? `${w.qnh} hPa / ${w.inhg.toFixed(2)} inHg` : '--'}</td></tr></table>
       ${w ? `<pre>${esc(w.raw || '')}${w.taf ? '\n\n' + esc(w.taf) : ''}</pre>` : ''}</div>`; };
   $('brf').innerHTML = card('Departure', b.departure) + card('Arrival', b.arrival) +
@@ -581,7 +583,11 @@ const OT = { panels: [
   { name: 'Lights, APU and engine start', crop: [0, 3560, 3260, 430], wide: true, c: [['landing', 494, 3760, { w: 520, h: 90 }], ['rwyTurnoff', 868, 3742], ['taxi', 1142, 3742], ['apu', 1281, 3797, { h: 150 }],
     ['starter1', 1562, 3800, { knob: true }], ['starter2', 2182, 3800, { knob: true }], ['logo', 2500, 3742], ['position', 2658, 3742, { flip: true }], ['beacon', 2842, 3742], ['wing', 2968, 3742]] },
 ], els: [] };
+// The Zibo textures (4096 px each) are only fetched on a wide screen: on a phone the drawn panels stay (CSS hides the
+// textured ones there), so the download and memory are not spent
+const WIDE = window.matchMedia('(min-width: 761px)').matches;
 function buildOvhTex() {
+  if (!WIDE) return;
   const img = new Image();
   img.onload = () => {
     const host = document.createElement('div'); host.className = 'ovhtex'; host.id = 'ovhTex';
@@ -714,6 +720,7 @@ function lookButton(k, pane, label) {
   b.title = label; pane.insertBefore(b, pane.firstChild);
 }
 function buildMcpTex() {
+  if (!WIDE) return;
   const root = $('mcpTex'), img = new Image();
   img.onload = () => {
     root.innerHTML = ''; root.appendChild(img); root.hidden = false; document.body.classList.add('mcp-tex');
@@ -806,7 +813,16 @@ const TEX = { url: '/api/zibo/texture/overhead2', size: 4096, ok: false,
   'ABCDE FGHIJ KLMNO PQRST UVWXY'.split(' ').concat([['Z', 'SP', 'del', 'slash', 'clr']]).forEach((row, r) =>
     [...(Array.isArray(row) ? row : row.split(''))].forEach((k, c) => (S[k] = [2720 + c * 99.5, 3510 + r * 100, 84, 84])));
   [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['period', '0', 'minus']].forEach((row, r) => row.forEach((k, c) => (S[k] = [2420 + c * 96.5, 3707 + r * 93, 90, 90])));
-  const img = new Image(); img.onload = () => { TEX.ok = true; $('cduBox').classList.add('tex'); fitCdu(); }; img.src = TEX.url;
+  // optional like the MCP and overhead (button in the CDU tab, remembered in this browser); switching reloads the page
+  if (!WIDE) return;
+  const img = new Image(); img.onload = () => {
+    const b = document.createElement('button'); b.className = 'q looktog'; b.textContent = look('cdu') ? 'Drawn look' : 'Zibo look';
+    b.title = 'Switch between the drawn CDU and the Zibo CDU texture';
+    b.onclick = () => { try { localStorage.setItem('zibo-look-cdu', look('cdu') ? 'off' : 'on'); } catch {} location.reload(); };
+    const pane = $('vcdu').querySelector('.pane'); pane.insertBefore(b, pane.firstChild);
+    if (look('cdu')) { TEX.ok = true; $('cduBox').classList.add('tex'); fitCdu(); }
+  };
+  img.src = TEX.url;
 })();
 // background that shows the texture box [x0, y0, w, h] stretched over an element of size bw x bh
 const texBg = (el, x0, y0, w, h, bw, bh) => { const sx = bw / w, sy = bh / h; el.style.backgroundImage = `url(${TEX.url})`;

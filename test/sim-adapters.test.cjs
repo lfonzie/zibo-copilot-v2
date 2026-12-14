@@ -46,8 +46,10 @@ test("web API adapter: connects when X-Plane starts after it, reconnects after a
   assert.ok(!seen.has(1));
   // the Zibo finishes loading while sim/ values keep arriving: found by the adapter's own retry
   xp.addDataref("laminar/B738/EFIS/baro_sel_in_hg_pilot", { type: "float", value: 29.92 });
-  for (let i = 0; i < 40 && !seen.has(1); i++) await wait(50);
+  const added = Date.now();
+  for (let i = 0; i < 40 && !seen.has(1); i++) await wait(25);
   assert.ok(Math.abs(seen.get(1) - 29.92) < 1e-6, "late dataref found");
+  assert.ok(Date.now() - added < 750, `found within one retry period (400 ms), took ${Date.now() - added} ms`);
   assert.strictEqual(logs.filter((l) => /not found yet/.test(l)).length, 1, "one summary line");
   // X-Plane restarts (new ids): after the server re-subscribes, values come back
   xp.close(); await wait(300);

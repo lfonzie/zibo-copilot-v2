@@ -74,7 +74,8 @@ function fromEnv(env) {
 // The Zibo is installed under Aircraft, one or two folders down (Aircraft/B737-800X, Aircraft/Zibo/B737-800X)
 function findZiboDir(xpDir, fsm = fs) {
   if (!xpDir) return "";
-  const list = (d) => { try { return fsm.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
+  // statSync follows symlinks and Windows junctions; sorted, so the choice is the same on every start
+  const list = (d) => { try { return fsm.readdirSync(d).sort().map((n) => path.join(d, n)).filter((p) => { try { return fsm.statSync(p).isDirectory(); } catch { return false; } }); } catch { return []; } };
   // the Laminar 737 also has a b738.acf: the Zibo is the one with its xlua scripts (B738.a_fms, B738.a_AXP_...)
   const has = (d) => fsm.existsSync(path.join(d, "b738.acf")) && (() => { try { return fsm.readdirSync(path.join(d, "plugins", "xlua", "scripts")).some((n) => n.startsWith("B738.a_")); } catch { return false; } })();
   for (const a of list(path.join(xpDir, "Aircraft"))) { if (has(a)) return a; }

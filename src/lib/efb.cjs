@@ -5,7 +5,7 @@ const nmBetween = (a, b) => 3440.065 * Math.acos(Math.min(1, Math.sin(a.lat * R)
 
 // points: [{id, lat, lon, nm (cumulative), alt, fuel?}] from SimBrief. Returns where the aircraft is along the route.
 function progress(points, pos) {
-  if (!points?.length || pos?.lat == null) return null;
+  if (!(points?.length >= 2) || pos?.lat == null || pos?.lon == null) return null;
   // the leg whose segment is closest to the aircraft; along = start of leg + projection
   let best = null;
   for (let i = 1; i < points.length; i++) {
@@ -49,23 +49,35 @@ function flightCategory(ceilingFt, visSm) {
   if (c <= 3000 || v <= 5) return "MVFR";
   return "VFR";
 }
+// Visibility in statute miles: a number, or text such as "10+", "1 1/2", "1/2", "M1/4" (less than); null if unknown
+function parseVis(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  const t = String(v).trim().replace(/^[PM]/, "").replace(/\+$/, "");
+  const m = t.match(/^(?:(\d+)\s+)?(\d+)\/(\d+)$/);
+  if (m) return (Number(m[1]) || 0) + Number(m[2]) / Number(m[3]);
+  const n = Number(t); return Number.isFinite(n) ? n : null;
+}
 // aviationweather.gov JSON item -> decoded summary
 function decodeMetar(x) {
   if (!x) return null;
   const clouds = (x.clouds || []).map((c) => ({ cover: c.cover, base: c.base }));
   const ceiling = clouds.filter((c) => ["BKN", "OVC", "VV"].includes(c.cover) && c.base != null).map((c) => c.base).sort((a, b) => a - b)[0] ?? null;
-  const vis = x.visib == null ? null : typeof x.visib === "string" ? (x.visib.includes("+") ? 10 : Number(x.visib)) : Number(x.visib);
+  const vis = parseVis(x.visib);
+  const dir = x.wdir === "VRB" || !Number.isFinite(Number(x.wdir)) || x.wdir === null || x.wdir === "" ? null : Number(x.wdir);
   const qnh = x.altim == null ? null : Math.round(Number(x.altim));
-  return { id: x.icaoId, raw: x.rawOb, wind: { dir: x.wdir === "VRB" ? null : Number(x.wdir), vrb: x.wdir === "VRB", kt: Number(x.wspd) || 0, gust: Number(x.wgst) || null },
+  return { id: x.icaoId, raw: x.rawOb, wind: { dir, vrb: x.wdir === "VRB", kt: Number(x.wspd) || 0, gust: Number(x.wgst) || null },
     visSm: vis, ceiling, clouds, temp: x.temp, dew: x.dewp, qnh, inhg: qnh ? +(Number(x.altim) / 33.8639).toFixed(2) : null, category: flightCategory(ceiling, vis),
     taf: (x.rawTaf || "").replace(/\s+(FM\d{6}|TEMPO|BECMG|PROB\d{2}(?: TEMPO)?)/g, "\n  $1").trim() };
 }
 
-// Head and crosswind for a runway heading (true or magnetic, same as the wind); positive headwind, crosswind from the right
-function windComponents(rwyHdg, windDir, windKt) {
-  if (windDir == null || rwyHdg == null) return null;
-  const a = (windDir - rwyHdg) * R;
-  return { head: Math.round(windKt * Math.cos(a)), cross: Math.round(windKt * Math.sin(a)) };
+// Head and crosswind for a runway heading (true or magnetic, same as the wind); positive headwind, crosswind from the right.
+// With a gust, the conservative side is shown: steady wind for a headwind, the gust for a tailwind and the crosswind.
+function windComponents(rwyHdg, windDir, windKt, gustKt = null) {
+  if (!Number.isFinite(windDir) || !Number.isFinite(rwyHdg)) return null;
+  const a = (windDir - rwyHdg) * R, kt = Number(windKt) || 0, g = Math.max(kt, Number(gustKt) || 0);
+  const head = Math.round(kt * Math.cos(a)), headG = Math.round(g * Math.cos(a));
+  return { head: head > 0 ? head : Math.min(head, headG), cross: Math.round(g * Math.sin(a)), gust: g > kt };
 }
 // Runway true heading and length (m) from its two ends
 function runwayInfo(r) {
@@ -87,13 +99,13 @@ function airacStatus(cycle, now = Date.now()) {
   const start = airacStart(cycle), end = start + 28 * DAY;
   return { cycle, from: new Date(start).toISOString().slice(0, 10), to: new Date(end - DAY).toISOString().slice(0, 10), current: now >= start && now < end, expired: now >= end };
 }
-// Regions from the Custom Data header written by ferramentas/fundir-navdata-faa.cjs
+// Regions from the Custom Data header written by tools/xp11-navdata/fundir-navdata-faa.cjs
 function airacRegions(header, now = Date.now()) {
   const out = [];
-  const usa = header.match(/USA:[^.]*?cycle (\d{4})/), world = header.match(/Outside USA:[^,]*?cycle (\d{4})/) || header.match(/data cycle (\d{4})/);
+  const usa = header.match(/(?<!Outside )USA:[^.]*?cycle (\d{4})/), world = header.match(/Outside USA:[^,]*?cycle (\d{4})/) || header.match(/data cycle (\d{4})/);
   if (usa) out.push({ region: "USA (FAA CIFP)", ...airacStatus(Number(usa[1]), now) });
   if (world) out.push({ region: usa ? "Rest of the world (X-Plane 11.55 default)" : "World", ...airacStatus(Number(world[1]), now) });
   return out;
 }
 
-module.exports = { nmBetween, progress, eta, todEstimate, plannedFuelAt, flightCategory, decodeMetar, windComponents, runwayInfo, airacStart, airacStatus, airacRegions };
+module.exports = { parseVis, nmBetween, progress, eta, todEstimate, plannedFuelAt, flightCategory, decodeMetar, windComponents, runwayInfo, airacStart, airacStatus, airacRegions };

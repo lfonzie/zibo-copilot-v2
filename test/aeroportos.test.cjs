@@ -69,3 +69,13 @@ test("accented pack folders (UTF-8 scenery_packs.ini); index built in a worker; 
     assert.strictEqual(A.loadIndex(xp, path.join(xp, "file", "apt-index.json")).SBSP.n, "Congonhas"); // cache under a file: ENOTDIR
   } finally { fs.rmSync(xp, { recursive: true, force: true }); }
 });
+
+test("apt.dat: transition altitude/level (1302) and taxi edges inside runway protected zones (1204)", () => {
+  const A = require("../src/lib/aeroportos.cjs");
+  const ap = A.parseAirport(["1    2459 0 0 SBXX Test", "1302 transition_alt 7000", "1302 transition_level 8000",
+    "1201 -23.0 -46.0 both 1 n1", "1201 -23.1 -46.1 both 2 n2", "1201 -23.2 -46.2 both 3 n3",
+    "1202 1 2 twoway taxiway A", "1204 departure 09L,27R", "1202 2 3 twoway runway 09L/27R"].join("\n"), "SBXX");
+  assert.strictEqual(ap.transAlt, 7000); assert.strictEqual(ap.transLevel, 8000);
+  assert.deepStrictEqual(ap.taxi.edges[0], ["1", "2", "A", ["09L", "27R"]]);
+  assert.strictEqual(ap.taxi.runwayEdges.length, 1);
+});

@@ -7,6 +7,7 @@
 //  * writes: dataref_set_values; commands: command_set_is_active with duration 0 (press and release)
 function createXp12({ host = "127.0.0.1", port = 8086, log = () => {}, retryMs = 30000, connectTimeoutMs = 5000 } = {}) {
   const base = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+  let flushRun = null, flushAgain = false;
   let ver = "v2", verKnown = false, ws = null, wsReady = null, reqId = 1, flushing = null;
   const refs = new Map();      // name -> { id, type }
   const cmds = new Map();      // name -> id
@@ -15,7 +16,8 @@ function createXp12({ host = "127.0.0.1", port = 8086, log = () => {}, retryMs =
   const parse = (ref) => { const m = ref.match(/^(.+)\[(\d+)\]$/); return m ? { name: m[1], index: Number(m[2]) } : { name: ref, index: null }; };
 
   async function getJson(path) {
-    const r = await fetch(base + path, { headers: { accept: "application/json" } });
+    // a time limit: an X-Plane that accepts the connection but does not answer must not hold the copilot
+    const r = await fetch(base + path, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) });
     if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
     return r.json();
   }
@@ -25,11 +27,11 @@ function createXp12({ host = "127.0.0.1", port = 8086, log = () => {}, retryMs =
   async function lookupBatch(kind, part, map) {
     const q = part.map((n) => `filter[name]=${encodeURIComponent(n)}`).join("&");
     const j = await getJson(`/api/${ver}/${kind}?${q}&fields=id,name${kind === "datarefs" ? ",value_type" : ""}`);
-    for (const d of j.data || []) map.set(d.name, kind === "datarefs" ? { id: d.id, type: d.value_type } : d.id);
+    for (const d of j.data || []) { map.set(d.name, kind === "datarefs" ? { id: d.id, type: d.value_type } : d.id); notFound.delete(`${kind}:${d.name}`); }
   }
   async function lookup(kind, names, map) {
     const now = Date.now();
-    const missing = [...new Set(names)].filter((n) => !map.has(n) && !(now - (notFound.get(`${kind}:${n}`) ?? -Infinity) < RETRY_MS));
+    const missing = [...new Set(names)].filter((n) => !map.has(n) && !(now - (notFound.get(`${kind}:${n}`) ?? -Infinity) < RETRY_MS * 0.8)); // 0.8: the retry timer's own tick is not skipped
     for (let i = 0; i < missing.length; i += 40) {
       const part = missing.slice(i, i + 40);
       try { await lookupBatch(kind, part, map); continue; } catch (e) {
@@ -112,7 +114,13 @@ function createXp12({ host = "127.0.0.1", port = 8086, log = () => {}, retryMs =
       for (const e of entries) { if (e.hz > 0) wanted.set(e.idx, parse(e.ref)); else wanted.delete(e.idx); }
       if (!flushing) flushing = setTimeout(() => { flushing = null; sim.flush(); }, 50);
     },
-    async flush() {
+    // one flush at a time: a call while one runs asks for one more pass afterwards
+    flush() {
+      if (flushRun) { flushAgain = true; return flushRun; }
+      flushRun = (async () => { do { flushAgain = false; await sim.flushOnce(); } while (flushAgain); })().finally(() => { flushRun = null; });
+      return flushRun;
+    },
+    async flushOnce() {
       if (!(await connect())) return;
       await lookup("datarefs", [...wanted.values()].map((w) => w.name), refs);
       byId.clear();

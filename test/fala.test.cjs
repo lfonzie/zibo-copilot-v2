@@ -94,3 +94,21 @@ test("voice watchdog: a stuck line is given up, its late end does not start a se
   assert.deepStrictEqual(spawned[2].args, ["Three"]);
   spawned[2].emit("exit", 0);
 });
+
+test("flows with critical steps need a confirmation too; flush keeps warnings; saying()", () => {
+  assert.strictEqual(needsConfirm("after takeoff flow", 0.7), true);
+  assert.strictEqual(needsConfirm("do the shutdown flow", 0.7), true);
+  assert.strictEqual(needsConfirm("secure procedure", 0.7), true);
+  assert.strictEqual(needsConfirm("before taxi flow", 0.7), false);
+  const q = createSpeechQueue(); q.push("Recall", 0, undefined, true); q.push("Sink rate", 0); q.push("Flaps 5", 0);
+  q.flush(); assert.deepStrictEqual([q.next(1)?.text, q.next(1)], ["Sink rate", null]);
+  const { EventEmitter } = require("node:events");
+  const { createVoice } = require("../src/voice.cjs");
+  const spawned = []; const spawnFn = (bin, args) => { const p = new EventEmitter(); p.args = args; spawned.push(p); return p; };
+  const v = createVoice({ backend: "macos" }, { spawnFn, which: () => false });
+  v.speak("Landing lights on"); v.speak("Confirm, gear up?", { keep: true });
+  assert.strictEqual(v.saying("Confirm, gear up?"), true, "queued");
+  spawned[0].emit("exit", 0); assert.strictEqual(v.saying("Confirm, gear up?"), true, "being spoken");
+  spawned[1].emit("exit", 0); assert.strictEqual(v.saying("Confirm, gear up?"), false, "done");
+  assert.strictEqual(createVoice({ backend: "none" }).saying("x"), false);
+});

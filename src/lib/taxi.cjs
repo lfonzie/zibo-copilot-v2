@@ -23,6 +23,7 @@ function viaTokens(words) {
     for (const x of raw.split(/,/).filter(Boolean)) {
       if (PHONETIC[x]) out.push(PHONETIC[x]);
       else if (DIGIT[x] && out.length) out[out.length - 1] += DIGIT[x];
+      else if (/^\d{1,3}$/.test(x) && out.length) out[out.length - 1] += x; // typed "A 1" = A1
       else if (/^[a-z]{1,3}\d{0,3}[a-z]?$/i.test(x)) out.push(x.toUpperCase());
     }
   }
@@ -34,17 +35,24 @@ function parseTaxi(text) {
   const t = String(text || "").toLowerCase().replace(/[.]/g, " ").replace(/,/g, " , ").replace(/\s+/g, " ").trim();
   const m = t.match(/^taxi (?:to (?:runway )?(.+?) )?via (.+?)(?: (?:and )?hold short(?: of)?(?: runway)? (.+))?$/);
   if (!m) return null;
-  const via = viaTokens(m[2].split(" ").filter((x) => x && x !== "," && x !== "and" && x !== "then"));
+  // groups split by commas: "A, B" are two taxiways even where the airport has an "AB"
+  const via = [], breaks = [];
+  for (const g of m[2].split(",")) {
+    const toks = viaTokens(g.split(" ").filter((x) => x && !["and", "then", "to"].includes(x)));
+    if (toks.length) { if (via.length) breaks.push(via.length); via.push(...toks); }
+  }
   if (!via.length) return null;
-  return { via, hold: runwayFrom((m[3] || m[1] || "").split(" ").filter(Boolean)) };
+  return { via, breaks, hold: runwayFrom((m[3] || m[1] || "").split(" ").filter(Boolean)) };
 }
 
 // Joins spoken letters into the taxiway names this airport has ("C", "C" -> "CC" when CC exists and C is not meant)
-function resolveNames(tokens, names) {
+// `breaks`: token indexes that start a new comma group; letters are never joined across them
+function resolveNames(tokens, names, breaks = []) {
   const set = new Set(names.map((n) => n.toUpperCase())), out = [];
   for (let i = 0; i < tokens.length;) {
     let took = 0;
-    for (let k = Math.min(3, tokens.length - i); k >= 1; k--) { const s = tokens.slice(i, i + k).join(""); if (set.has(s)) { out.push(s); took = k; break; } }
+    const nextBreak = breaks.filter((b) => b > i).reduce((a, b) => Math.min(a, b), tokens.length);
+    for (let k = Math.min(3, nextBreak - i); k >= 1; k--) { const s = tokens.slice(i, i + k).join(""); if (set.has(s)) { out.push(s); took = k; break; } }
     if (!took) { out.push(tokens[i]); took = 1; }
     i += took;
   }
@@ -64,12 +72,12 @@ function findRoute(taxi, pos, via, hold) {
   for (const [id, ll] of Object.entries(nodes)) if (adj.has(id)) { const d = meters(pos, ll); if (d < best) { best = d; start = id; } }
   if (!start) return { ok: false, text: "No taxi network at this airport" };
   const last = via.length - 1, key = (n, i) => `${n}|${i}`, dist = new Map([[key(start, -1), 0]]), prev = new Map();
-  const heap = [[0, start, -1, false]]; let goal = null;
+  const heap = [[0, start, -1]]; let goal = null;
   while (heap.length) {
-    heap.sort((a, b) => a[0] - b[0]); const [d, n, i, inHot] = heap.shift();
+    heap.sort((a, b) => a[0] - b[0]); const [d, n, i] = heap.shift();
     if (d > (dist.get(key(n, i)) ?? Infinity)) continue;
     // goal: on the last taxiway, at a node where an edge into the hold-short runway zone starts, not already inside it
-    if (i === last && hold && !inHot && (adj.get(n) || []).some(([, e]) => hotFor(e, hold))) { goal = key(n, i); break; }
+    if (i === last && hold && (adj.get(n) || []).some(([, e]) => hotFor(e, hold))) { goal = key(n, i); break; }
     if (i === last && !hold) { goal = key(n, i); } // without a runway: just reach the last taxiway
     for (const [m, e] of adj.get(n) || []) {
       const name = (e[2] || "").toUpperCase(); let j = null, cost = meters(nodes[n], nodes[m]);
@@ -77,9 +85,9 @@ function findRoute(taxi, pos, via, hold) {
       else if (i + 1 <= last && name === via[i + 1]) j = i + 1;
       else if (i === -1) { j = -1; cost *= 3; } // ramp connectors before the first taxiway cost more
       if (j === null) continue;
-      if (hold && hotFor(e, hold) && !(i === last && false)) continue; // never enter the hold-short zone
+      if (hold && hotFor(e, hold)) continue; // never enter the hold-short zone
       const nd = d + cost, k = key(m, j);
-      if (nd < (dist.get(k) ?? Infinity)) { dist.set(k, nd); prev.set(k, key(n, i)); heap.push([nd, m, j, hotFor(e, hold)]); }
+      if (nd < (dist.get(k) ?? Infinity)) { dist.set(k, nd); prev.set(k, key(n, i)); heap.push([nd, m, j]); }
     }
     if (goal && !hold) break;
   }

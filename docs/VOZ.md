@@ -18,7 +18,11 @@ Estimates for a typical sim PC: 6-core CPU, RTX 3060 class GPU, Windows 11, X-Pl
   * voice: Windows OneCore "Microsoft Mark" through WinRT (`scripts/windows/tts.ps1`, setting `voice.windowsVoice`: `auto` or a voice name), more natural than the SAPI voices, with
     "Microsoft David" as fallback;
   * queue: `src/voice.cjs` keeps a priority queue (`src/lib/fala.cjs`) for the Windows, macOS and Linux voices: warnings first, then callouts, then readbacks;
-  * stale lines: a readback that waited more than 8 s is dropped.
+  * stale lines: a readback that waited more than 8 s is dropped, except checklist and flow lines and "Confirm, ...?"
+    questions, which are always spoken; "cancel" drops what is waiting (warnings stay).
+* **Confirm echo:** a "confirm" heard while the copilot is still asking "Confirm, ...?" is ignored (it is most likely
+  the microphone hearing the copilot); answer after the question.
+* **Flows:** "after takeoff flow", "shutdown flow" and "secure flow" (gear up, fuel pumps, IRS) count as critical too.
 
 ## Options evaluated for free speech (not a closed grammar)
 

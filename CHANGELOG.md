@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased: review follow-ups for phases 5 to 8 (14/12/2026)
+
+* EFB: a saved SimBrief plan older than 24 h is not reloaded; visibility given as text ("1 1/2", "1/2", "M1/4") is
+  read, so the flight category is right; a METAR without a wind direction shows no wind components (it showed 0);
+  runway wind uses the steady wind for a headwind and the gust for a tailwind and the crosswind; METAR requests time
+  out after 8 s; only the header of `earth_fix.dat` is read; tests for transition altitude and the briefing.
+* Voice: "confirm" heard while the copilot is still asking "Confirm, ...?" is ignored (the microphone hearing the
+  copilot); the after takeoff, shutdown and secure flows need a clear recognition too; "cancel" drops queued speech
+  (warnings stay); the first Windows line gets more time while PowerShell starts.
+* X-Plane 12 web API: names not found are asked again every 30 s (it was 60); found names leave the retry list; REST
+  calls time out after 5 s; one lookup at a time; an unknown `xplane.transport` value is reported.
+* Status panel: "Zibo loaded" follows the live data (it stayed on after changing aircraft); the helper is installed only
+  into a folder with `b738.acf`, not again when identical, and each install keeps its own backup; the Zibo folder is
+  found through symlinks and junctions, in a fixed order; "Airport maps" is red with 0 airports; the PC voice
+  listener does not count on macOS and Linux; the install answer stays visible.
+* App: the Zibo textures are not downloaded on phones; the CDU "Zibo look" is optional like the MCP and overhead (button
+  in the CDU tab), as this changelog already said.
+* Taxi: typed "A 1" is A1; "to" inside the route is ignored; letters are not joined across commas ("A, B" is not AB).
+
 ## Unreleased: phase 8a on the open source layout (14/12/2026)
 
 * Phase 8a (old pull request #16: overall quality and fixes from the first use) moved into `src/`, `public/` and

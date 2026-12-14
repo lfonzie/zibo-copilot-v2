@@ -21,7 +21,7 @@ Phases 1 to 8 were ported from the old stacked pull requests (#1 to #16) to this
 each with independent reviews; none is flight-tested yet. Next: flight tests, the review follow-ups listed in those
 pull requests, then the candidates in `docs/IDEIAS.md`.
 
-## Phase 2: contextual copilot (next)
+## Phase 2: contextual copilot (ported, #19)
 
 Flight phase state machine (preflight to shutdown, with go-around); checklists and flows from documented 737NG procedures
 and what the Zibo really does; interactive voice checklists (confirm, repeat pending, cancel, resume); no duplicates of the
@@ -29,7 +29,7 @@ Zibo's own callouts.
 
 ## Phase 3: flight debrief (done, #10)
 
-Local SQLite logbook; times, fuel, planned versus flown profile, touchdown rate and G, approach stability, deviations,
+Local logbook in plain JSON files; times, fuel, planned versus flown profile, touchdown rate and G, approach stability, deviations,
 go-arounds, procedure compliance; post-flight report.
 
 ## Phase 4: overhead panel (done, #11)

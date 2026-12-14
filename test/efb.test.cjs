@@ -37,8 +37,12 @@ test("runway heading, length and wind components", () => {
   const r = E.runwayInfo({ width: 45, ends: [{ id: "09L", lat: -23.43, lon: -46.49 }, { id: "27R", lat: -23.43, lon: -46.45 }] });
   assert.deepStrictEqual(r.ids, ["09L", "27R"]); assert.strictEqual(r.hdg[0], 90); assert.strictEqual(r.hdg[1], 270);
   assert.ok(Math.abs(r.lengthM - 4083) < 20, String(r.lengthM));
-  assert.deepStrictEqual(E.windComponents(90, 120, 20), { head: 17, cross: 10 });
-  assert.deepStrictEqual(E.windComponents(270, 120, 20), { head: -17, cross: -10 });
+  assert.deepStrictEqual(E.windComponents(90, 120, 20), { head: 17, cross: 10, gust: false });
+  assert.deepStrictEqual(E.windComponents(270, 120, 20), { head: -17, cross: -10, gust: false });
+  // gust: steady wind for the headwind, gust for the tailwind and the crosswind
+  assert.deepStrictEqual(E.windComponents(90, 120, 20, 30), { head: 17, cross: 15, gust: true });
+  assert.deepStrictEqual(E.windComponents(270, 120, 20, 30), { head: -26, cross: -15, gust: true });
+  assert.strictEqual(E.windComponents(90, NaN, 5), null);
   assert.strictEqual(E.windComponents(90, null, 5), null);
 });
 
@@ -49,4 +53,18 @@ test("AIRAC dates and regions from the Custom Data header", () => {
   const h = "1101 Version - data cycle 1802, build 20261128, metadata FixXP1101. Outside USA: X-Plane 11.55 default data cycle 1802, Copyright (c) 2020 Navigraph, Datasource Jeppesen. USA: public-domain US government CIFP cycle 2612 converted with Laminar convert424toxplane11.";
   const r = E.airacRegions(h, Date.UTC(2026, 10, 28));
   assert.deepStrictEqual(r.map((x) => [x.region, x.cycle, x.current, x.expired]), [["USA (FAA CIFP)", 2612, true, false], ["Rest of the world (X-Plane 11.55 default)", 1802, false, true]]);
+});
+
+test("visibility text, wind without a direction, one-point route", () => {
+  assert.strictEqual(E.parseVis("1 1/2"), 1.5); assert.strictEqual(E.parseVis("1/2"), 0.5); assert.strictEqual(E.parseVis("M1/4"), 0.25);
+  assert.strictEqual(E.parseVis("10+"), 10); assert.strictEqual(E.parseVis(3), 3); assert.strictEqual(E.parseVis("garbage"), null); assert.strictEqual(E.parseVis(null), null);
+  const m = E.decodeMetar({ icaoId: "KXXX", visib: "1/2", wdir: null, wspd: 0, clouds: [{ cover: "OVC", base: 200 }] });
+  assert.strictEqual(m.category, "LIFR"); assert.strictEqual(m.wind.dir, null);
+  assert.strictEqual(E.decodeMetar({ icaoId: "KXXX", visib: "1 1/2", wdir: "", wspd: 5 }).category, "IFR");
+  assert.strictEqual(E.progress([{ id: "A", lat: 0, lon: 0, nm: 0 }], { lat: 0, lon: 0 }), null);
+});
+
+test("AIRAC regions: the world cycle is not read as the USA one", () => {
+  const r = E.airacRegions("I\n1101 Version - data cycle 1802, build 20180213, metadata FixXP1101. Outside USA: X-Plane 11.55 cycle 1802, USA: FAA CIFP cycle 2612.", Date.UTC(2026, 11, 1));
+  assert.strictEqual(r[0].cycle, 2612); assert.strictEqual(r[1].cycle, 1802);
 });
