@@ -78,3 +78,12 @@ test("no personal data or machine-specific paths in the code", () => {
     assert.doesNotMatch(s, /C:\\\\X-Plane 1[12]\\\\/, `${f}: fixed X-Plane folder (use config.json)`);
   }
 });
+
+test("simulator transport: udp by default, web API from config or env", () => {
+  const { loadConfig } = require("../src/config.cjs");
+  const none = () => false;
+  const d = loadConfig({ file: "/nonexistent/config.json", env: {}, exists: none });
+  assert.equal(d.xplane.transport, "udp"); assert.equal(d.xplane.webApiPort, 8086); assert.equal(d.xplane.port, 49000);
+  const e = loadConfig({ file: "/nonexistent/config.json", env: { ZC_XP_TRANSPORT: "webapi", ZC_XP_WEBAPI_PORT: "8087" }, exists: none });
+  assert.equal(e.xplane.transport, "webapi"); assert.equal(e.xplane.webApiPort, 8087); assert.equal(e.xplane.port, 49000, "other xplane settings kept");
+});

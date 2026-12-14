@@ -9,6 +9,7 @@ The maintainer is not a programmer. Explain changes in plain Portuguese (pt-BR),
 ## Rules
 
 - The copilot never acts by itself: actions only on a pilot command; automatic behaviour is speech only.
+- In the server, only `src/lib/sim-xp11.cjs` (UDP) and `src/lib/sim-xp12.cjs` (X-Plane 12 web API) talk to the simulator; see `docs/XP12.md`.
 - Version differences (X-Plane 11 vs 12, Zibo builds) go to `profiles/xp11.json` / `profiles/xp12.json`, not to code branches. See `docs/COMPATIBILITY.md`.
 - No personal data, machine paths or IDs in the code. Personal settings live in `config.json` (ignored by git).
 - Repository stays private until the owner decides to make it public.

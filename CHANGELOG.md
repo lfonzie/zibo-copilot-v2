@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased: phase 7a on the open source layout (13/12/2026)
+
+* Phase 7a (old pull request #15: X-Plane 12 readiness) moved into `src/lib/sim-xp11.cjs` and `src/lib/sim-xp12.cjs`.
+  The simulator connection is an adapter: UDP (default, X-Plane 11 and 12, same code as before) or the official
+  X-Plane 12 web API (REST for ids, WebSocket for values, writes and commands; CDU strings decoded from base64).
+* Choose it with `xplane.transport` (`udp` or `webapi`, env `ZC_XP_TRANSPORT`) and `xplane.webApiPort` (default 8086,
+  env `ZC_XP_WEBAPI_PORT`). The web API needs Node 22 or later (built-in WebSocket); with an older Node the copilot
+  says so in the console and stays disconnected.
+* Version profiles (`profiles/xp12.json`) work with both: renamed datarefs are re-subscribed and renamed commands mapped
+  through the adapter.
+* `test/fake-xplane12.cjs` (REST plus a hand-written WebSocket) and `test/xp12.test.cjs` run the real server against it.
+* Fixed in review: one unknown dataref name made a whole lookup fail and blanked most of the CDU (now retried name by
+  name); on Node 22 a refused WebSocket never closed, so the copilot started before X-Plane never connected (error,
+  close and a 5 s timeout now all end it); Zibo datarefs that appear after the copilot started are found (asked
+  again every 30 s).
+
 ## Unreleased: phase 6a on the open source layout (13/12/2026)
 
 * Phase 6a (old pull request #14: voice) moved into `src/lib/fala.cjs`, `src/voice.cjs`, `src/server.cjs` and

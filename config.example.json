@@ -1,7 +1,7 @@
 {
   "httpPort": 8790,
   "bindAddress": "127.0.0.1",
-  "xplane": { "host": "127.0.0.1", "port": 49000, "dir": "" },
+  "xplane": { "host": "127.0.0.1", "port": 49000, "dir": "", "transport": "udp", "webApiPort": 8086 },
   "simbrief": { "pilotId": "" },
   "voice": { "backend": "auto", "windowsVoice": "auto" }
 }

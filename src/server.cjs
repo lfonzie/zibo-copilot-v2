@@ -3,7 +3,6 @@
 // verified checklists, copilot flows, PM callouts and monitoring, SimBrief, METAR.
 // Settings: config.json (see config.example.json). Compatibility: src/compat.cjs and profiles/.
 const http = require("node:http");
-const dgram = require("node:dgram");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -43,18 +42,13 @@ const ACCESS = acesso.loadOrCreateCode(CFG.accessFile);
 const lanUrls = () => Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => `http://${i.address}:${PORT}/pair?code=${ACCESS}`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------- UDP ----------
-const sock = dgram.createSocket("udp4");
-const cab = (t) => Buffer.from(t + "\0", "latin1");
-const str = (s, n) => { const b = Buffer.alloc(n); b.write(s, 0, "latin1"); return b; };
-const i32 = (v) => { const b = Buffer.alloc(4); b.writeInt32LE(v); return b; };
-const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v); return b; };
-const send = (buf) => sock.send(buf, XP.port, XP.host);
-// Subscriptions go out paced (40 packets every 15 ms): ~1300 RREF packets sent at once lose some on the local UDP buffer
-const subQueue = []; let subTimer = null;
-const sendPaced = (buf) => { subQueue.push(buf); if (!subTimer) subTimer = setInterval(() => { for (let i = 0; i < 40 && subQueue.length; i++) send(subQueue.shift()); if (!subQueue.length) { clearInterval(subTimer); subTimer = null; } }, 15); };
-const cmd = (c) => send(Buffer.concat([cab("CMND"), Buffer.from(compat.mapCommand(c, profile), "latin1")]));
-const setRef = (r, v) => send(Buffer.concat([cab("DREF"), f32(v), str(r, 500)]));
+// ---------- Simulator connection: UDP (default, X-Plane 11 and 12) or the X-Plane 12 web API ----------
+// (src/lib/sim-xp11.cjs, src/lib/sim-xp12.cjs; nothing else talks to the simulator directly)
+const sim = CFG.xplane.transport === "webapi"
+  ? require("./lib/sim-xp12.cjs").createXp12({ host: XP.host, port: CFG.xplane.webApiPort, log: (t) => console.warn(t) })
+  : require("./lib/sim-xp11.cjs").createXp11({ host: XP.host, port: XP.port });
+const cmd = (c) => sim.cmd(compat.mapCommand(c, profile));
+const setRef = (r, v) => sim.setRef(r, v);
 
 const BASE_REFS = {
   simVersion: compat.VERSION_DATAREF,
@@ -153,37 +147,44 @@ const cduBytes = {}; CDU_LINES.forEach((l) => (cduBytes[l] = new Array(24).fill(
 const LEN_BASE = 900; const cduLen = new Array(CDU_LINES.length).fill(-1);
 
 const state = { connected: false, lastUpdate: 0 };
+// idx: < LEN_BASE state keys, LEN_BASE.. CDU line lengths (xlua helper), CDU_BASE.. one CDU character each
+// (UDP only: the web API sends each CDU line whole, so the helper's lengths are not needed there)
+const lenEntries = (hz) => (sim.kind === "xp11" ? CDU_LINES.map((l, li) => ({ idx: LEN_BASE + li, ref: `copilot/fmc1/len[${li}]`, hz })) : []);
 function subscribe(on) {
-  keys.forEach((k, i) => sendPaced(Buffer.concat([cab("RREF"), i32(on ? 10 : 0), i32(i), str(REFS[k], 400)])));
-  CDU_LINES.forEach((l, li) => { for (let c = 0; c < 24; c++) sendPaced(Buffer.concat([cab("RREF"), i32(on ? 4 : 0), i32(CDU_BASE + li * 24 + c), str(`laminar/B738/fmc1/${l}[${c}]`, 400)])); });
-  CDU_LINES.forEach((l, li) => sendPaced(Buffer.concat([cab("RREF"), i32(on ? 4 : 0), i32(LEN_BASE + li), str(`copilot/fmc1/len[${li}]`, 400)])));
+  sim.subscribe([
+    ...keys.map((k, i) => ({ idx: i, ref: REFS[k], hz: on ? 10 : 0 })),
+    ...CDU_LINES.flatMap((l, li) => Array.from({ length: 24 }, (_, c) => ({ idx: CDU_BASE + li * 24 + c, ref: `laminar/B738/fmc1/${l}[${c}]`, hz: on ? 4 : 0 }))),
+    ...lenEntries(on ? 4 : 0),
+  ]);
 }
-sock.on("message", (m) => {
-  if (m.toString("latin1", 0, 4) !== "RREF") return;
-  for (let o = 5; o + 8 <= m.length; o += 8) {
-    const idx = m.readInt32LE(o), v = m.readFloatLE(o + 4);
+sim.onValues = (pairs) => {
+  for (const [idx, v] of pairs) {
     if (idx >= CDU_BASE) { const j = idx - CDU_BASE; const l = CDU_LINES[Math.floor(j / 24)]; if (l) cduBytes[l][j % 24] = v; }
     else if (idx >= LEN_BASE) { if (idx - LEN_BASE < cduLen.length) cduLen[idx - LEN_BASE] = v; }
     else { const k = keys[idx]; if (k) { state[k] = v; if (ALIAS[k]) for (const a of ALIAS[k]) state[a] = v; } }
   }
   state.connected = true; state.lastUpdate = Date.now();
   checkSimVersion();
-});
+};
 // When the sim version is known, apply profiles/xp<major>.json and re-subscribe the datarefs it renames
 function checkSimVersion() {
   const major = compat.majorFromInternal(state.simVersion);
   if (!major || major === simMajor) return;
   simMajor = major; profile = compat.loadProfile(major);
   const next = compat.applyProfile(BASE_REFS, profile); warnDuplicates(next);
-  keys.forEach((k, i) => { if (next[k] !== REFS[k]) { sendPaced(Buffer.concat([cab("RREF"), i32(0), i32(i), str(REFS[k], 400)])); sendPaced(Buffer.concat([cab("RREF"), i32(10), i32(i), str(next[k], 400)])); } });
+  const changed = keys.map((k, i) => [k, i]).filter(([k]) => next[k] !== REFS[k]);
+  if (changed.length) {
+    sim.subscribe(changed.map(([k, i]) => ({ idx: i, ref: REFS[k], hz: 0 })));
+    sim.subscribe(changed.map(([k, i]) => ({ idx: i, ref: next[k], hz: 10 })));
+  }
   REFS = next;
   if (!compat.SUPPORTED.includes(major)) log("info", `X-Plane ${major} is not tested; use X-Plane 11 or 12`);
   log("info", `X-Plane ${compat.describeVersion(state.simVersion)} detected`);
 }
-const subscribeLen = () => CDU_LINES.forEach((l, li) => sendPaced(Buffer.concat([cab("RREF"), i32(4), i32(LEN_BASE + li), str(`copilot/fmc1/len[${li}]`, 400)])));
-sock.bind(0, () => { subscribe(true); setInterval(() => {
+const subscribeLen = () => sim.subscribe(lenEntries(4));
+sim.start(() => { subscribe(true); setInterval(() => {
   if (Date.now() - state.lastUpdate > 3000) { state.connected = false; subscribe(true); }
-  else if (!cduHelper()) subscribeLen(); // helper dataref appears only after the Zibo finishes loading
+  else if (!cduHelper() && sim.kind === "xp11") subscribeLen(); // helper dataref appears only after the Zibo finishes loading
 }, 3000); });
 const cduHelper = () => cduLen.some((n) => n > 0);
 // Commands only go out with live data: X-Plane answers RREF at 10 Hz, so 2 s of silence means paused loading, crashed or closed
@@ -850,6 +851,6 @@ http.createServer(async (req, res) => {
   } catch (e) { json(res, 500, { ok: false, text: e.message }); }
 }).listen(PORT, CFG.bindAddress, () => {
   console.log(`Zibo Copilot on http://localhost:${PORT}  (listening on ${CFG.bindAddress})`);
-  console.log(`X-Plane UDP ${XP.host}:${XP.port} | X-Plane folder: ${XP_DIR || "not found (set xplane.dir)"} | voice: ${voice.backend}`);
+  console.log(`X-Plane ${sim.kind === "xp11" ? `UDP ${XP.host}:${XP.port}` : `web API ${XP.host}:${CFG.xplane.webApiPort}`} | X-Plane folder: ${XP_DIR || "not found (set xplane.dir)"} | voice: ${voice.backend}`);
   if (CFG.bindAddress !== "127.0.0.1") console.log(`Phone (same Wi-Fi, open once to pair): ${lanUrls().join("  ") || "no network"}`);
 });

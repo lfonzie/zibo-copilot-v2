@@ -12,6 +12,9 @@ const DEFAULTS = {
   xplane: {
     host: "127.0.0.1",
     port: 49000,
+    // "udp" (X-Plane 11 and 12, default) or "webapi" (X-Plane 12.1.4+ web API on webApiPort; needs Node 22+)
+    transport: "udp",
+    webApiPort: 8086,
     // X-Plane install folder. Empty = auto-detect (see candidateXPlaneDirs).
     dir: "",
   },
@@ -49,8 +52,10 @@ function fromEnv(env) {
   const o = {};
   if (env.ZC_HTTP_PORT) o.httpPort = Number(env.ZC_HTTP_PORT);
   if (env.ZC_BIND) o.bindAddress = env.ZC_BIND;
-  if (env.ZC_XP_HOST || env.ZC_XP_PORT || env.ZC_XP_DIR) o.xplane = {
+  if (env.ZC_XP_HOST || env.ZC_XP_PORT || env.ZC_XP_DIR || env.ZC_XP_TRANSPORT || env.ZC_XP_WEBAPI_PORT) o.xplane = {
     ...(env.ZC_XP_HOST && { host: env.ZC_XP_HOST }),
+    ...(env.ZC_XP_TRANSPORT && { transport: env.ZC_XP_TRANSPORT }),
+    ...(env.ZC_XP_WEBAPI_PORT && { webApiPort: Number(env.ZC_XP_WEBAPI_PORT) }),
     ...(env.ZC_XP_PORT && { port: Number(env.ZC_XP_PORT) }),
     ...(env.ZC_XP_DIR && { dir: env.ZC_XP_DIR }),
   };
