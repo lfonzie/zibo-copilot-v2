@@ -74,9 +74,13 @@ test("no personal data or machine-specific paths in the code", () => {
     .filter((f) => f !== "src/config.cjs"); // config.cjs lists the usual install folders for auto-detect on purpose
   for (const f of files) {
     const s = fs.readFileSync(path.join(root, f), "utf8");
-    assert.doesNotMatch(s, /X-Plane-tools|YOUR_PILOT_ID|C:\\\\X-Plane 11"/, f);
+    assert.doesNotMatch(s, /C:\\\\Users\\\\|\/Users\/[a-z]|\/home\/[a-z]|AppData\\\\Local\\\\Temp/i, `${f}: personal machine path`);
+    assert.doesNotMatch(s, /userid=\d|pilotId\s*[:=]\s*["']?\d/i, `${f}: hard-coded SimBrief Pilot ID (use config.json)`);
+    assert.doesNotMatch(s, /C:\\\\X-Plane 11"/, f);
     assert.doesNotMatch(s, /C:\\\\X-Plane 1[12]\\\\/, `${f}: fixed X-Plane folder (use config.json)`);
   }
+  for (const f of ["config.example.json", "src/config.cjs"]) assert.match(fs.readFileSync(path.join(root, f), "utf8"), /pilotId"?:\s*""/, `${f}: Pilot ID must ship empty`);
+  assert.ok(!fs.existsSync(path.join(root, "tools", "simbrief-usuario.txt")));
 });
 
 test("simulator transport: udp by default, web API from config or env", () => {
