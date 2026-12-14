@@ -40,6 +40,7 @@ function startFakeXPlane({ port = 0, values = {}, commands = {}, hz = 10 } = {})
   return new Promise((resolve) => sock.bind(port, "127.0.0.1", () => resolve({
     port: sock.address().port, values: vals, received,
     setSilent: (s) => { silent = s; }, readonly,
+    subscriptions: () => [...subs.values()].reduce((n, s) => n + s.refs.size, 0),
     close: () => { clearInterval(timer); sock.close(); },
   })));
 }

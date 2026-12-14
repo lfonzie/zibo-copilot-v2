@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased: phase 8a on the open source layout (14/12/2026)
+
+* Phase 8a (old pull request #16: overall quality and fixes from the first use) moved into `src/`, `public/` and
+  `scripts/windows/`.
+* `scripts/windows/keep-server.ps1` keeps the server running (restart after 3 s, log in `flights/server.log`, rotated at
+  2 MB); `start.cmd` starts it.
+* Status panel in the app (`/api/health`): X-Plane data, Zibo loaded, xlua helper (missing or outdated after a Zibo
+  update, with an "Install the helper" button on the PC only, dated backup), PC voice listener, airport maps, plan.
+* The Zibo folder is found under `Aircraft` (b738.acf with the Zibo xlua scripts) or set with `xplane.ziboDir`.
+* UDP: everything is subscribed again when the Zibo finishes loading, when an aircraft or situation is loaded, and 20,
+  60 and 120 s after X-Plane comes back (a subscription made before a dataref exists stays dead).
+* Taxi route on the map from an ATC clearance, by voice or typed ("taxi via juliet hold short three six right",
+  `src/lib/taxi.cjs`), on the scenery taxi network, stopping before the runway protected zone. It only draws.
+* Optional "Zibo look" for the CDU, MCP and overhead from the Zibo's own textures, read from the local install at run
+  time (DDS converted to PNG in a worker thread, cached in `cacheDir`, never committed). The drawn panels stay default.
+* F/O flight director and course on the MCP; STANDBY POWER shows three positions; own aircraft silhouette on the map;
+  CDU line select keys placed on the measured line heights.
+* `docs/IDEIAS.md`: ideas and next candidates.
+
 ## Unreleased: phase 7a on the open source layout (13/12/2026)
 
 * Phase 7a (old pull request #15: X-Plane 12 readiness) moved into `src/lib/sim-xp11.cjs` and `src/lib/sim-xp12.cjs`.

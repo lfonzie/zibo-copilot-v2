@@ -40,7 +40,7 @@ npm start
 
 Open http://localhost:8790 and load the Zibo in X-Plane.
 
-For the CDU mirror and joystick push-to-talk, copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<your Zibo folder>/plugins/xlua/scripts/` (again after each Zibo update).
+For the CDU mirror and joystick push-to-talk, use Status > "Install the helper in the Zibo" in the app on the PC (it keeps a dated backup of the previous file), or copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<your Zibo folder>/plugins/xlua/scripts/` (again after each Zibo update).
 
 ## Settings (`config.json`)
 
@@ -52,13 +52,14 @@ For the CDU mirror and joystick push-to-talk, copy `aircraft/xlua/copilot_cdu/` 
 | `xplane.dir` | auto | X-Plane folder (for SimBrief plans). Auto-detect looks for X-Plane 12 first, then 11 |
 | `simbrief.pilotId` | empty | Your SimBrief Pilot ID (Account > Pilot ID) |
 | `xplane.transport` | `udp` | `udp` (X-Plane 11 and 12) or `webapi` (X-Plane 12.1.4+ web API on `xplane.webApiPort`, default 8086; needs Node 22+). See `docs/XP12.md` |
+| `xplane.ziboDir` | (auto) | Zibo folder; empty = found under `Aircraft` (b738.acf with the Zibo xlua scripts) |
 | `voice.backend` | `auto` | `windows`, `macos`, `linux` (espeak-ng), `browser`, or `none` |
 | `voice.windowsVoice` | `auto` | Windows voice: `auto` (Microsoft Mark, else Microsoft David) or a voice name |
 
 | `foCallouts` | `copilot` | Who says 80 knots, V1, rotate and positive rate: `copilot`, `zibo` (the Zibo first officer voice) or `auto` (follows the Zibo setting) |
 | `accessFile` | `access-code.txt` | Pairing code for phones and tablets, created on first start (not in git) |
 
-Environment variables override the file: `ZC_HTTP_PORT`, `ZC_BIND`, `ZC_XP_HOST`, `ZC_XP_PORT`, `ZC_XP_DIR`, `ZC_XP_TRANSPORT`, `ZC_XP_WEBAPI_PORT`, `ZC_SIMBRIEF_ID`, `ZC_VOICE`, `ZC_ACCESS_FILE`, `ZC_FO_CALLOUTS`, `ZC_FLIGHTS_DIR`, `ZC_CACHE_DIR`, `ZC_ROUTE_FILE` (where the last SimBrief plan is kept, default `<cacheDir>/route.json`).
+Environment variables override the file: `ZC_HTTP_PORT`, `ZC_BIND`, `ZC_XP_HOST`, `ZC_XP_PORT`, `ZC_XP_DIR`, `ZC_XP_TRANSPORT`, `ZC_XP_WEBAPI_PORT`, `ZC_ZIBO_DIR`, `ZC_SIMBRIEF_ID`, `ZC_VOICE`, `ZC_ACCESS_FILE`, `ZC_FO_CALLOUTS`, `ZC_FLIGHTS_DIR`, `ZC_CACHE_DIR`, `ZC_ROUTE_FILE` (where the last SimBrief plan is kept, default `<cacheDir>/route.json`).
 
 ## Phone or tablet
 

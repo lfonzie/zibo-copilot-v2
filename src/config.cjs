@@ -14,6 +14,8 @@ const DEFAULTS = {
     port: 49000,
     // "udp" (X-Plane 11 and 12, default) or "webapi" (X-Plane 12.1.4+ web API on webApiPort; needs Node 22+)
     transport: "udp",
+    // Zibo folder inside X-Plane (xlua helper, textures). Empty = found under Aircraft (b738.acf + Zibo xlua scripts)
+    ziboDir: "",
     webApiPort: 8086,
     // X-Plane install folder. Empty = auto-detect (see candidateXPlaneDirs).
     dir: "",
@@ -52,9 +54,10 @@ function fromEnv(env) {
   const o = {};
   if (env.ZC_HTTP_PORT) o.httpPort = Number(env.ZC_HTTP_PORT);
   if (env.ZC_BIND) o.bindAddress = env.ZC_BIND;
-  if (env.ZC_XP_HOST || env.ZC_XP_PORT || env.ZC_XP_DIR || env.ZC_XP_TRANSPORT || env.ZC_XP_WEBAPI_PORT) o.xplane = {
+  if (env.ZC_XP_HOST || env.ZC_XP_PORT || env.ZC_XP_DIR || env.ZC_XP_TRANSPORT || env.ZC_XP_WEBAPI_PORT || env.ZC_ZIBO_DIR) o.xplane = {
     ...(env.ZC_XP_HOST && { host: env.ZC_XP_HOST }),
     ...(env.ZC_XP_TRANSPORT && { transport: env.ZC_XP_TRANSPORT }),
+    ...(env.ZC_ZIBO_DIR && { ziboDir: env.ZC_ZIBO_DIR }),
     ...(env.ZC_XP_WEBAPI_PORT && { webApiPort: Number(env.ZC_XP_WEBAPI_PORT) }),
     ...(env.ZC_XP_PORT && { port: Number(env.ZC_XP_PORT) }),
     ...(env.ZC_XP_DIR && { dir: env.ZC_XP_DIR }),
@@ -68,6 +71,17 @@ function fromEnv(env) {
   return o;
 }
 
+// The Zibo is installed under Aircraft, one or two folders down (Aircraft/B737-800X, Aircraft/Zibo/B737-800X)
+function findZiboDir(xpDir, fsm = fs) {
+  if (!xpDir) return "";
+  const list = (d) => { try { return fsm.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
+  // the Laminar 737 also has a b738.acf: the Zibo is the one with its xlua scripts (B738.a_fms, B738.a_AXP_...)
+  const has = (d) => fsm.existsSync(path.join(d, "b738.acf")) && (() => { try { return fsm.readdirSync(path.join(d, "plugins", "xlua", "scripts")).some((n) => n.startsWith("B738.a_")); } catch { return false; } })();
+  for (const a of list(path.join(xpDir, "Aircraft"))) { if (has(a)) return a; }
+  for (const a of list(path.join(xpDir, "Aircraft"))) for (const b of list(a)) if (has(b)) return b;
+  return "";
+}
+
 function loadConfig({ file = path.join(ROOT, "config.json"), env = process.env, exists = fs.existsSync } = {}) {
   let user = {};
   if (exists(file)) user = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -76,4 +90,4 @@ function loadConfig({ file = path.join(ROOT, "config.json"), env = process.env, 
   return cfg;
 }
 
-module.exports = { DEFAULTS, loadConfig, deepMerge, candidateXPlaneDirs, detectXPlaneDir, fromEnv, ROOT };
+module.exports = { DEFAULTS, loadConfig, findZiboDir, deepMerge, candidateXPlaneDirs, detectXPlaneDir, fromEnv, ROOT };

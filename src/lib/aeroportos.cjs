@@ -82,8 +82,8 @@ function loadIndexAsync(xpDir, cacheFile) {
 }
 
 function parseAirport(text, icao) {
-  const ap = { icao, runways: [], pavement: [], taxi: { nodes: {}, edges: [] }, gates: [] };
-  let ring = null, poly = null;
+  const ap = { icao, runways: [], pavement: [], taxi: { nodes: {}, edges: [], runwayEdges: [] }, gates: [] };
+  let ring = null, poly = null, lastEdge = null;
   for (const line of text.split(/\r?\n/)) {
     const p = line.trim().split(/\s+/), code = p[0];
     if (code === "1" || code === "16" || code === "17") { ap.elev = Number(p[1]); ap.name = p.slice(5).join(" "); }
@@ -97,7 +97,10 @@ function parseAirport(text, icao) {
     }
     else if (code === "120" || code === "130" || code === "1000" || code === "1300" || code === "1201") ring = code === "1201" || code === "1300" ? ring : null;
     if (code === "1201") ap.taxi.nodes[p[4]] = [+p[1], +p[2]];
-    else if (code === "1202") { if (p[4] !== "runway") ap.taxi.edges.push([p[1], p[2], p.slice(5).join(" ")]); }
+    // taxi network edge: n1 n2 oneway|twoway taxiway|runway [name]; runway edges are kept apart (not drawn, not taxied on)
+    else if (code === "1202") { lastEdge = [p[1], p[2], p.slice(5).join(" ")]; if (p[4] === "runway") ap.taxi.runwayEdges.push(lastEdge); else ap.taxi.edges.push(lastEdge); }
+    // 1204: the edge just read is inside the protected zone of these runways ("1204 departure 09L,27R")
+    else if (code === "1204" && lastEdge) (lastEdge[3] ??= []).push(...String(p[2] || "").split(","));
     else if (code === "1300") ap.gates.push({ lat: +p[1], lon: +p[2], hdg: +p[3], type: p[4], name: p.slice(6).join(" ") });
     else if (code === "15" && p.length >= 4) ap.gates.push({ lat: +p[1], lon: +p[2], hdg: +p[3], type: "gate", name: p.slice(4).join(" ") });
   }

@@ -48,6 +48,8 @@ $frases = ($fixed | ForEach-Object { "<item>$(X $_)</item>" }) -join ''
 $srgs = @"
 <grammar version="1.0" xml:lang="en-US" root="ROOT" mode="voice" xmlns="http://www.w3.org/2001/06/grammar">
  <rule id="D"><one-of><item>zero</item><item>one</item><item>two</item><item>three</item><item>four</item><item>five</item><item>six</item><item>seven</item><item>eight</item><item>nine</item><item>niner</item></one-of></rule>
+ <rule id="P"><one-of><item>alpha</item><item>bravo</item><item>charlie</item><item>delta</item><item>echo</item><item>foxtrot</item><item>golf</item><item>hotel</item><item>india</item><item>juliet</item><item>kilo</item><item>lima</item><item>mike</item><item>november</item><item>oscar</item><item>papa</item><item>quebec</item><item>romeo</item><item>sierra</item><item>tango</item><item>uniform</item><item>victor</item><item>whiskey</item><item>x-ray</item><item>yankee</item><item>zulu</item></one-of></rule>
+ <rule id="RWY"><item repeat="2"><ruleref uri="#D"/></item><item repeat="0-1"><one-of><item>left</item><item>right</item><item>center</item></one-of></item></rule>
  <rule id="CMD"><one-of>
   $frases
   <item>speed <item repeat="3"><ruleref uri="#D"/></item></item>
@@ -58,6 +60,9 @@ $srgs = @"
   <item>QNH <item repeat="4"><ruleref uri="#D"/></item></item>
   <item>altimeter <item repeat="4"><ruleref uri="#D"/></item></item>
   <item>minimums <item repeat="3-4"><ruleref uri="#D"/></item></item>
+  <item>taxi via <item repeat="1-8"><one-of><item><ruleref uri="#P"/></item><item><ruleref uri="#D"/></item></one-of></item> <item repeat="0-1">hold short <item repeat="0-1">runway</item> <ruleref uri="#RWY"/></item></item>
+  <item>taxi to runway <ruleref uri="#RWY"/> via <item repeat="1-8"><one-of><item><ruleref uri="#P"/></item><item><ruleref uri="#D"/></item></one-of></item></item>
+  <item>clear taxi route</item>
  </one-of></rule>
  <rule id="WAKE" scope="public"><item>copilot</item><ruleref uri="#CMD"/></rule>
  <rule id="PTT" scope="public"><ruleref uri="#CMD"/></rule>

@@ -24,6 +24,10 @@
   .fma b { font:700 15px/1.2 var(--num); color:var(--green); letter-spacing:.02em; }
   .fma i { font:600 11px/1.2 var(--num); font-style:normal; color:#e8eef2; letter-spacing:.02em; min-height:13px; } /* armed modes: white, as on the PFD */
   .fma b.off { color:#3c4954; }
+  /* Status: one line per part of the copilot; amber when it needs attention */
+  .health div { display:grid; grid-template-columns:12px 1fr; gap:6px; font-size:12px; padding:2px 0; }
+  .health i { width:8px; height:8px; border-radius:50%; margin-top:5px; background:var(--green); } .health i.no { background:var(--amber); }
+  .health small { display:block; color:var(--dim); } .health button { margin-top:3px; font-size:11px; padding:3px 8px; }
   /* EFB: plain key/value tiles; flight category colours follow the usual chart convention */
   .efb { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:6px; }
   .efb > div { background:var(--panel); border:1px solid var(--line); padding:8px 10px; } .efb span { display:block; font-size:11px; color:var(--dim); } .efb b { font:700 16px var(--num); }
@@ -34,6 +38,12 @@
   .brf table { width:100%; border-collapse:collapse; } .brf td { padding:3px 0; border-bottom:1px solid #26313b; vertical-align:top; } .brf td:first-child { color:var(--dim); width:42%; }
   .brf pre { white-space:pre-wrap; font:12px/1.4 var(--num); color:var(--cyan); margin:6px 0 0; }
   .cat { font:700 11px var(--num); padding:1px 5px; border-radius:2px; color:#10161c; } .cat.VFR { background:var(--green); } .cat.MVFR { background:#4f9df0; } .cat.IFR { background:var(--red); } .cat.LIFR { background:var(--mag); }
+  .taxicard { position:absolute; z-index:500; left:50%; transform:translateX(-50%); top:10px; background:rgba(13,18,23,.92); border:1px solid #2d5a66;
+    border-radius:6px; padding:6px 12px; font:13px var(--ui); color:var(--text); white-space:nowrap; max-width:calc(100% - 24px); overflow:hidden; text-overflow:ellipsis; }
+  .taxicard b { color:var(--cyan); margin-right:6px; } .taxicard .hs { color:var(--red); font-weight:700; margin-left:6px; } .taxicard small { color:var(--dim); margin-left:8px; }
+  /* own aircraft on the map: soft shadow so the white symbol stands out on light and dark tiles */
+  .acft-icon { background:none; border:0; }
+  .acft { filter:drop-shadow(0 1px 2px rgba(0,0,0,.85)) drop-shadow(0 0 6px rgba(0,0,0,.45)); transition:transform .25s linear; transform-origin:50% 50%; }
   /* Airport diagram labels: runway ids white on black like the signs, taxiway names black on yellow like the signs */
   .rwyid { color:#fff; font:700 11px/16px var(--num); text-align:center; text-shadow:0 0 3px #000; }
   .twyid { color:#111; background:#f2c94c; font:700 10px/14px var(--num); text-align:center; border-radius:2px; padding:0 3px; width:auto !important; white-space:nowrap; }
@@ -116,8 +126,8 @@
   /* CDU — Boeing 737NG style */
   .cdu { width:min(520px,100%); margin:0 auto; background:linear-gradient(#3b3f45,#2b2e33); border-radius:18px; padding:16px 14px 18px; border:1px solid #14161a; box-shadow:inset 0 1px 0 #5a5f66, 0 10px 30px rgba(0,0,0,.5); }
   .cdu-top { display:grid; grid-template-columns:40px 1fr 40px; align-items:stretch; gap:6px; }
-  .lsk { display:flex; flex-direction:column; padding-top:34px; gap:9px; }
-  .lsk button { height:30px; background:linear-gradient(#55595f,#3c4045); border:1px solid #1b1d20; border-radius:3px; cursor:pointer; box-shadow:inset 0 1px 0 #6d7279; }
+  .lsk { position:relative; } /* buttons placed by alignLsk() at the height of each screen line */
+  .lsk button { position:absolute; left:0; right:0; height:30px; background:linear-gradient(#55595f,#3c4045); border:1px solid #1b1d20; border-radius:3px; cursor:pointer; box-shadow:inset 0 1px 0 #6d7279; }
   .lsk button:active, .ck2:active { transform:translateY(1px); box-shadow:none; }
   .scr { background:#04070a; border:6px solid #15171a; border-radius:6px; padding:8px 8px 6px; font-family:"B612 Mono",Consolas,monospace; font-size:clamp(11px,2.8vw,16px); line-height:1.45; color:#f2f2f2; white-space:pre; overflow:hidden; box-shadow:inset 0 0 18px rgba(0,0,0,.9); }
   .scr .row { display:block; height:1.45em; } .scr .lbl { font-size:.78em; height:1.45em; display:block; }
@@ -134,6 +144,68 @@
   .ck2.exec { position:relative; } .ck2.exec::before { content:""; position:absolute; left:18%; right:18%; top:3px; height:3px; border-radius:2px; background:#3a3d42; }
   .ck2.exec.lit::before { background:#7dff5a; box-shadow:0 0 6px #7dff5a; }
   .ck2.blank { visibility:hidden; }
+  /* Overhead with the Zibo texture: one figure per panel; levers, knobs and push targets drawn on the holes */
+  .ovhtex { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:12px; margin-bottom:14px; align-items:start; }
+  .otp { margin:0; } .otp.wide { grid-column:1 / -1; }
+  .otp figcaption { font:400 11px var(--ui); color:var(--dim); margin:0 0 4px; }
+  .otf { position:relative; width:100%; overflow:hidden; border-radius:6px; box-shadow:0 6px 18px rgba(0,0,0,.45); container-type:inline-size; }
+  .oti { position:absolute; left:0; top:0; width:100%; height:100%; overflow:hidden; }
+  .oti > img { position:absolute; max-width:none; pointer-events:none; user-select:none; }
+  .otc { position:absolute; cursor:pointer; }
+  .otc:hover { background:rgba(79,214,240,.12); border-radius:8px; }
+  .otc.nodata { opacity:.35; }
+  .otc.going i { outline:2px solid var(--cyan); }
+  /* toggle lever: a bat handle that slides from the top (index 0) to the bottom (last index) of its box */
+  .otc.lever i, .otc.slot i { position:absolute; left:32%; right:32%; height:38%; top:calc(var(--f, 0) * 62%); border-radius:40% 40% 30% 30%;
+    background:linear-gradient(90deg,#8c8f93,#f2f2ee 45%,#a7aaad); box-shadow:0 2px 3px rgba(0,0,0,.7); transition:top .15s; }
+  .otc.slot i { left:2%; right:2%; height:30%; top:calc(var(--f, 0) * 70%); border-radius:3px; }
+  .otc.lever.h i { top:32%; bottom:32%; height:auto; left:calc(var(--f, 0) * 62%); right:auto; width:38%; border-radius:30% 40% 40% 30%; background:linear-gradient(#8c8f93,#f2f2ee 45%,#a7aaad); transition:left .15s; }
+  .otc.knob i { position:absolute; inset:14%; border-radius:50%; background:radial-gradient(circle at 40% 35%,#4a4d52,#111 70%); box-shadow:0 2px 5px #000; transform:rotate(var(--ang, 0deg)); transition:transform .15s; }
+  .otc.knob i::after { content:""; position:absolute; left:46%; width:8%; top:4%; height:42%; background:#f2f2ee; border-radius:2px; }
+  .otc.push i { position:absolute; inset:22%; border-radius:50%; border:2px dashed rgba(79,214,240,.55); }
+  /* on a PC the textured panels replace the drawn switches; the lamps list stays under them */
+  /* the textured panels show only when the owner switches them on (button "Zibo look", remembered per browser) */
+  body:not(.ovh-on) .ovhtex { display:none; }
+  @media (min-width: 761px) {
+    body.ovh-tex.ovh-on #ovh .sw.tex-done { display:none; }   /* switches already on a textured panel (IRS and the rest stay) */
+    body.ovh-tex.ovh-on #ovh section:not(:has(.sw:not(.tex-done))):not(:has(.lamps)) { display:none; }
+  }
+  @media (max-width: 760px) { .ovhtex { display:none; } .looktog { display:none; } }
+  .looktog { float:right; margin:0 0 8px 8px; font-size:12px; padding:5px 10px; }
+  /* MCP with the Zibo texture: the panel is the texture, buttons, windows and knob areas are placed on it in % */
+  .mcptex { position:relative; width:100%; aspect-ratio:2350/395; overflow:hidden; border-radius:6px; container-type:inline-size; margin-bottom:10px; box-shadow:0 8px 24px rgba(0,0,0,.5); }
+  .mcptex > img { position:absolute; width:calc(100% * 4096 / 2350); left:calc(-100% * 1690 / 2350); top:calc(-100% * 455 / 395); pointer-events:none; user-select:none; }
+  .mcptex .win { position:absolute; display:flex; align-items:center; justify-content:flex-end; padding:0 .5cqw; color:#f4f4f0; font:700 2.3cqw/1 "B612 Mono",monospace; letter-spacing:.08em; cursor:text; background:transparent; border:0; }
+  .mcptex .win.blank { color:transparent; }
+  .mcptex .win input { width:100%; background:#000; color:#4fd6f0; border:0; font:inherit; text-align:right; outline:1px solid #4fd6f0; }
+  .mcptex .cap { position:absolute; border:0; border-radius:.3cqw; background:linear-gradient(#3b3f44,#25282c); color:#e8e8e2; font:700 .95cqw/1.05 "B612",sans-serif; cursor:pointer; box-shadow:inset 0 .1cqw 0 #5c6168, 0 .15cqw .3cqw rgba(0,0,0,.6); padding:.9cqw .2cqw .2cqw; }
+  .mcptex .cap::before { content:""; position:absolute; left:18%; right:18%; top:.35cqw; height:.35cqw; border-radius:.2cqw; background:#30343a; }
+  .mcptex .cap.lit::before { background:#7dff5a; box-shadow:0 0 .6cqw #7dff5a; }
+  .mcptex .cap:active { transform:translateY(1px); }
+  .mcptex .hot { position:absolute; border:0; background:transparent; cursor:pointer; border-radius:50%; }
+  .mcptex .hot:hover { background:rgba(79,214,240,.14); } .mcptex .hot:active { background:rgba(79,214,240,.3); }
+  .mcptex .hot.dn { border-radius:50% 0 0 50%; } .mcptex .hot.up { border-radius:0 50% 50% 0; }
+  .mcptex .sw { position:absolute; border:0; cursor:pointer; background:transparent; }
+  .mcptex .sw i { position:absolute; left:20%; right:20%; height:45%; border-radius:.3cqw; background:linear-gradient(#e9e9e4,#9b9d9f); box-shadow:0 .1cqw .2cqw #000; transition:top .12s; }
+  .mcptex .sw.on i { top:5%; } .mcptex .sw:not(.on) i { top:50%; }
+  .mcptex .bar { position:absolute; border:0; cursor:pointer; background:transparent; } .mcptex .bar i { position:absolute; left:0; right:0; height:35%; background:linear-gradient(#e4e4df,#a4a6a8); border-radius:.2cqw; transition:top .12s; }
+  .mcptex .bar:not(.on) i { top:10%; } .mcptex .bar.on i { top:60%; }
+  /* the textured MCP replaces the drawn one on a PC; on a phone it would be too small, so the drawn MCP stays there */
+  body:not(.mcp-on) .mcptex { display:none !important; }
+  @media (min-width: 761px) { body.mcp-tex.mcp-on #mcp, body.mcp-tex.mcp-on #vmcp .kbhelp { display:none; } }
+  @media (max-width: 760px) { .mcptex { display:none !important; } }
+  /* Zibo look (class tex, set when the Zibo texture loads): bezel and keys from the texture, positions set by skinCdu() */
+  .cdu.tex { background:#2b2e32; }
+  .tex .cdu-top { display:block; position:relative; background-repeat:no-repeat; border-radius:10px; }
+  .tex .lsk { position:absolute; inset:0; pointer-events:none; }
+  .tex .lsk button { pointer-events:auto; background:transparent; border:0; box-shadow:none; border-radius:4px; }
+  .tex .lsk button:hover { background:rgba(255,255,255,.06); } .tex .lsk button:active { background:rgba(255,255,255,.16); transform:none; }
+  .tex #scr { position:absolute; border:0; border-radius:2px; padding:0 2px; box-shadow:none; background:#030605; overflow:hidden; }
+  .tex .scr .row, .tex .scr .lbl { height:var(--rowh); line-height:var(--rowh); }
+  .tex .ck2 { color:transparent; text-shadow:none; border:0; box-shadow:none; background-color:#1d2024; background-repeat:no-repeat; border-radius:6px; }
+  .tex .ck2.round { border-radius:50%; }
+  .tex .ck2:hover { filter:brightness(1.15); } .tex .ck2:active { filter:brightness(.85); }
+  .tex .ck2.exec::before { top:auto; bottom:2px; }
   .kbhelp { max-width:520px; margin:10px auto 0; font-size:12px; color:var(--dim); text-align:center; }  .ck { margin-bottom:8px; } .ck .item { display:flex; justify-content:space-between; gap:10px; padding:6px 8px; border-bottom:1px solid var(--line); font-size:14px; }
   .ck .ok { color:var(--green); } .ck .bad { color:var(--amber); }
   .card { position:absolute; top:12px; left:12px; z-index:500; width:280px; background:rgba(22,27,34,.94); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
@@ -176,7 +248,7 @@
     .prof.on ~ .follow { bottom:148px; } .leaflet-control-zoom { display:none; }
     .cdu { padding:10px 8px 12px; border-radius:12px; }
     .cdu-top { grid-template-columns:30px 1fr 30px; gap:4px; }
-    .lsk { padding-top:calc(1.45em + 6px); gap:calc(1.45em * 2 - 30px); font-size:clamp(11px,3.4vw,16px); }
+    .lsk button { height:24px; }
     .scr { border-width:3px; padding:5px 4px; font-size:clamp(11px,3.4vw,16px); }
     .ck2 { min-height:44px; font-size:11px; } .ck2.round { min-height:44px; aspect-ratio:auto; border-radius:22px; }
     .lower { grid-template-columns:1fr; } .num { grid-template-columns:repeat(6,1fr); }
@@ -231,6 +303,7 @@
             <div><span>Squawk</span><b id="csq">--</b></div><div><span>To destination</span><b id="cdist">--</b></div></div>
         </div>
         <button class="follow on" id="follow">Follow</button>
+        <div class="taxicard" id="taxiCard" hidden role="status"></div>
         <div class="prof on" id="prof"><svg id="profSvg" preserveAspectRatio="none" aria-label="Vertical profile"></svg>
           <div class="prof-bar"><button id="profBtn" class="profbtn">Hide profile</button><a class="profbtn" href="/api/track.gpx" download>Save flight (GPX)</a><a class="profbtn" href="/debrief.html">Logbook and debrief</a></div></div>
         <button class="profbtn profshow" id="profShow">Profile</button>        <div class="legend"><span>Altitude</span><i style="background:linear-gradient(90deg,#e7e035,#7ad151,#2fbbb0,#3b7bd4,#8a4fd6,#d64fb0)"></i><span>0</span><span style="margin-left:auto">40,000 ft</span></div>
@@ -246,6 +319,7 @@
         </div>
         <div class="kbhelp">PC keyboard: letters, digits, . / - → scratchpad · Space SP · Backspace CLR · Delete DEL · Enter EXEC · F1–F6 left LSK · Shift+F1–F6 right LSK · PgUp/PgDn PREV/NEXT</div>      </div></div>
       <div id="vmcp" class="view" style="height:100%"><div class="pane">
+        <div class="mcptex" id="mcpTex" hidden></div>
         <div class="mcp" id="mcp">
           <div class="mcp-row" id="mcpTop"></div>
           <div class="mcp-row" id="mcpMid"></div>
@@ -285,6 +359,7 @@
         <h2>Quick actions</h2>
         <div class="row" id="quick"></div>
       </div>
+      <div><h2>Status</h2><div id="health" class="health"></div></div>
       <div><h2>Copilot log</h2><div id="log" class="log"></div></div>
     </div>
   </div>
@@ -382,13 +457,62 @@ async function pullTrack() {
 pullTrack(); setInterval(pullTrack, 2000);
 let orig = null, dest = null, routeTotal = 0;
 const nm = (a, b) => { const R = 3440.1, t = Math.PI / 180, dLat = (b[0]-a[0])*t, dLon = (b[1]-a[1])*t; const h = Math.sin(dLat/2)**2 + Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.sin(dLon/2)**2; return 2*R*Math.asin(Math.sqrt(h)); };
-const planeIcon = (deg) => L.divIcon({ className: '', iconSize: [44, 44], iconAnchor: [22, 22],
-  html: `<svg width="44" height="44" viewBox="0 0 34 34" style="transform:rotate(${deg}deg)"><path d="M17 2 L20 13 L31 18 L31 21 L20 18 L19 27 L23 30 L23 32 L17 30 L11 32 L11 30 L15 27 L14 18 L3 21 L3 18 L14 13 Z" fill="#f0b429" stroke="#000"/></svg>` });
-const plane = L.marker([0, 0], { icon: planeIcon(0) }).addTo(map);
+// Own aircraft: a 737-800 seen from above (nose up), white like the own-aircraft symbol on Boeing displays.
+// One half is drawn and mirrored. At airport zooms it is drawn to scale (35.8 m span, 39.5 m long) over the diagram;
+// further out it keeps a readable minimum size. The icon is built once per size and only rotated afterwards.
+const B738_HALF = 'M50 1.5 C46.5 2 45 6 45 12 L45 40 L7 60 L6 62 L6 64 L45 55.5 L45.5 82 L34 90 L34 93.5 L46 91.5 L47.5 96.5 L50 98.5 Z';
+const planeSvg = (px) => `<div class="acft" style="width:${px}px;height:${px}px"><svg viewBox="0 0 100 100" width="${px}" height="${px}" aria-hidden="true">
+  <g fill="#f4f6f8" stroke="#0b0f13" stroke-width="1.6" stroke-linejoin="round">
+    <path d="${B738_HALF}"/><path d="${B738_HALF}" transform="translate(100,0) scale(-1,1)"/>
+    <rect x="30.5" y="40" width="6" height="12" rx="2.6"/><rect x="63.5" y="40" width="6" height="12" rx="2.6"/></g>
+  <g fill="#f4f6f8"><path d="${B738_HALF}"/><path d="${B738_HALF}" transform="translate(100,0) scale(-1,1)"/></g>
+  <path d="M47.6 8 Q50 5.8 52.4 8" fill="none" stroke="#0b0f13" stroke-width="1.4"/></svg></div>`;
+let planePx = 0, planeAng = null;
+const plane = L.marker([0, 0], { interactive: false, zIndexOffset: 1000, icon: L.divIcon({ className: 'acft-icon', html: '' }) }).addTo(map);
+function planeSize(lat) {
+  const mPerPx = (40075016.686 * Math.cos((lat || 0) * Math.PI / 180)) / 2 ** (map.getZoom() + 8);
+  return Math.round(Math.max(48, Math.min(170, 40 / mPerPx))); // the 100-unit box is about 40 m; 48 px minimum to stay readable
+}
+function placePlane(ll, hdg) {
+  const px = planeSize(ll[0]);
+  if (px !== planePx) { planePx = px; plane.setIcon(L.divIcon({ className: 'acft-icon', iconSize: [px, px], iconAnchor: [px / 2, px / 2], html: planeSvg(px) })); }
+  plane.setLatLng(ll);
+  // shortest turn, so 359 to 1 degrees rotates 2 degrees, not 358 backwards
+  planeAng = planeAng == null ? hdg : planeAng + ((((hdg - planeAng) % 360) + 540) % 360) - 180;
+  const el = plane.getElement()?.querySelector('.acft'); if (el) el.style.transform = `rotate(${planeAng}deg)`;
+}
+// ATC taxi route (from "taxi via ... hold short ..."): cyan path over the diagram, red bar at the hold short line
+// own pane above the airport diagram (which loads later and would cover the route) and below the aircraft
+map.createPane('taxiRoute').style.zIndex = 450;
+const taxiLayer = L.layerGroup().addTo(map); let taxiAt = null;
+function drawTaxi(t) {
+  if ((t?.at ?? null) === taxiAt) return; taxiAt = t?.at ?? null; taxiLayer.clearLayers(); $('taxiCard').hidden = !t;
+  if (!t) return;
+  loadAirport(t.icao);
+  L.polyline(t.points, { pane: 'taxiRoute', color: '#06222a', weight: 11, opacity: .9, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(taxiLayer);
+  L.polyline(t.points, { pane: 'taxiRoute', color: '#4fd6f0', weight: 6, opacity: .95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(taxiLayer);
+  if (t.holdShort && t.points.length > 1) {
+    // bar across the path at the hold short point, about 30 m wide
+    const [a, b] = t.points.slice(-2), k = Math.cos(b[0] * Math.PI / 180), dx = (b[1] - a[1]) * k, dy = b[0] - a[0], len = Math.hypot(dx, dy) || 1;
+    const ox = (-dy / len) * (15 / 111320) / k, oy = (dx / len) * (15 / 111320);
+    L.polyline([[b[0] + oy, b[1] + ox], [b[0] - oy, b[1] - ox]], { pane: 'taxiRoute', color: '#ff5c5c', weight: 7, lineCap: 'butt', interactive: false }).addTo(taxiLayer);
+  }
+  $('taxiCard').innerHTML = `<b>Taxi</b> ${esc(t.via.join(' → '))}${t.hold ? ` <span class="hs">hold short ${esc(t.hold)}</span>` : ''} <small>${(t.meters / 1000).toFixed(1)} km · ${esc(t.icao)}</small>`;
+  // show the whole route once (the info card and the profile cover the edges, hence the padding); Follow brings the aircraft back
+  setFollow(false); map.fitBounds(L.latLngBounds(t.points), { paddingTopLeft: [300, 60], paddingBottomRight: [40, 180], maxZoom: 17 });
+}
+map.on('zoomend', () => { planePx = 0; if (lastState?.lat) placePlane([lastState.lat, lastState.lon], lastState.hdg ?? 0); });
 let routeLine = null, routeMarks = null, follow = true;
 const setFollow = (v) => { follow = v; $('follow').classList.toggle('on', v); };
 map.on('dragstart', () => setFollow(false)); $('follow').onclick = () => setFollow(!follow);
 
+// Status panel: what works and what needs attention, every 5 s
+async function drawHealth() {
+  const h = await fetch('/api/health').then(r => r.ok ? r.json() : null).catch(() => null); if (!h) return;
+  $('health').innerHTML = h.items.map(x => `<div><i class="${x.ok ? '' : 'no'}"></i><span>${esc(x.label)}<small>${esc(x.text)}</small>${x.fix === 'helper' && location.hostname.match(/^(localhost|127\.0\.0\.1)$/) ? '<button class="q" data-fix="helper">Install the helper in the Zibo</button>' : ''}</span></div>`).join('');
+  $('health').querySelectorAll('[data-fix]').forEach(b => b.onclick = async () => { b.disabled = true; const r = await post('/api/helper/install', {}); b.textContent = r.text || 'Done'; });
+}
+drawHealth(); setInterval(drawHealth, 5000);
 // EFB: progress (every 2 s while the Plan tab is open), briefing on demand, AIRAC
 const hhmm = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
 async function drawEfb() {
@@ -439,8 +563,81 @@ fetch('/api/overhead/layout').then(r => r.ok ? r.json() : null).then(L => {
     const r = await post('/api/overhead', { id, to }).catch(() => ({ ok: false, text: 'No answer from the copilot' }));
     delete ovh.going[id]; $('ovhMsg').textContent = r.ok ? '' : r.text || 'Not confirmed';
   });
+  buildOvhTex();
 });
+// ---- Overhead with the Zibo texture (738cockpit_overhead.dds, 4096 px, converted by the server). Each panel is a crop
+// [x, y, w, h] of the texture; each control sits at its hole (texture pixels). Levers go down as the position index
+// grows (OFF on top, ON below, as on the real panel), except where `flip` is set.
+const OT = { panels: [
+  { name: 'Electrical', crop: [900, 2540, 780, 620], c: [['gen1', 1050, 3000], ['apuGen1', 1180, 3000], ['apuGen2', 1410, 3000], ['gen2', 1546, 3000]] },
+  { name: 'Standby power', crop: [900, 1890, 780, 590], c: [['stbyPwr', 1300, 2160]] },
+  { name: 'Ground power', crop: [1580, 3170, 160, 310], maxW: 110, c: [['grdPwr', 1660, 3320]] },
+  { name: 'Fuel', crop: [20, 2660, 830, 800], c: [['crossFeed', 430, 2770], ['fuelC1', 364, 3036], ['fuelC2', 500, 3036], ['fuelL2', 194, 3310], ['fuelL1', 320, 3310], ['fuelR1', 560, 3310], ['fuelR2', 686, 3310]] },
+  { name: 'Hydraulic pumps', crop: [900, 470, 750, 210], c: [['engHyd1', 1066, 566], ['elecHyd2', 1210, 566], ['elecHyd1', 1420, 566], ['engHyd2', 1556, 566]] },
+  { name: 'Anti-ice', crop: [70, 250, 720, 270], c: [['wingHeat', 264, 370], ['eng1Heat', 524, 400], ['eng2Heat', 680, 400]] },
+  { name: 'Window and probe heat', crop: [1770, 210, 700, 750], rot: 90, c: [['winRS', 1910, 330], ['winRF', 1910, 460], ['winLF', 1910, 760], ['winLS', 1910, 890], ['probeB', 2106, 540], ['probeA', 2106, 680]] },
+  { name: 'Air conditioning and bleed', crop: [1750, 1730, 820, 1080], c: [['recircL', 1940, 1856], ['recircR', 2370, 1856], ['packL', 1894, 2236], ['isoValve', 2150, 2296], ['packR', 2414, 2236], ['bleed1', 1900, 2646], ['apuBleed', 2096, 2646], ['bleed2', 2414, 2646]] },
+  { name: 'Signs', crop: [2630, 2000, 420, 880], maxW: 150, c: [['seatbelt', 2910, 2560]] },
+  { name: 'Lights, APU and engine start', crop: [0, 3560, 3260, 430], wide: true, c: [['landing', 494, 3760, { w: 520, h: 90 }], ['rwyTurnoff', 868, 3742], ['taxi', 1142, 3742], ['apu', 1281, 3797, { h: 150 }],
+    ['starter1', 1562, 3800, { knob: true }], ['starter2', 2182, 3800, { knob: true }], ['logo', 2500, 3742], ['position', 2658, 3742, { flip: true }], ['beacon', 2842, 3742], ['wing', 2968, 3742]] },
+], els: [] };
+function buildOvhTex() {
+  const img = new Image();
+  img.onload = () => {
+    const host = document.createElement('div'); host.className = 'ovhtex'; host.id = 'ovhTex';
+    const byId = Object.fromEntries(Object.values(ovh.layout || {}).flatMap(p => p.switches).map(s => [s.id, s]));
+    for (const p of OT.panels) {
+      const [x0, y0, w, h] = p.crop, rot = p.rot === 90, sec = document.createElement('figure'); sec.className = 'otp' + (p.wide ? ' wide' : '');
+      sec.innerHTML = `<figcaption>${esc(p.name)}</figcaption>`;
+      const frame = document.createElement('div'); frame.className = 'otf'; frame.style.aspectRatio = rot ? `${h}/${w}` : `${w}/${h}`;
+      if (p.maxW) frame.style.maxWidth = `${p.maxW}px`; // tall narrow panels stay small
+      const inner = document.createElement('div'); inner.className = 'oti';
+      // a panel stored sideways in the texture is turned upright: the inner box keeps the texture orientation
+      if (rot) Object.assign(inner.style, { width: `${(w / h) * 100}%`, height: `${(h / w) * 100}%`, transform: 'rotate(90deg) translateY(-100%)', transformOrigin: 'top left' });
+      const pic = document.createElement('img'); pic.src = img.src; pic.alt = '';
+      Object.assign(pic.style, { width: `${(4096 / w) * 100}%`, left: `${(-x0 / w) * 100}%`, top: `${(-y0 / h) * 100}%` });
+      inner.appendChild(pic);
+      for (const [id, cx, cy, opt = {}] of p.c) {
+        const sw = byId[id]; if (!sw) continue;
+        // in a sideways panel the lever travels along the texture x axis (down on the upright panel)
+        const bw = opt.w || (opt.knob ? 150 : rot ? 110 : 70), bh = opt.h || (opt.knob ? 150 : rot ? 70 : 110);
+        const e = document.createElement('div'); e.className = 'otc ' + (opt.knob ? 'knob' : sw.kind === 'moment' ? 'push' : opt.w ? 'slot' : rot ? 'lever h' : 'lever');
+        const drawn = document.querySelector(`#ovh .seg[data-sw="${id}"]`); if (drawn) drawn.parentElement.classList.add('tex-done');
+        Object.assign(e.style, { left: `${((cx - bw / 2 - x0) / w) * 100}%`, top: `${((cy - bh / 2 - y0) / h) * 100}%`, width: `${(bw / w) * 100}%`, height: `${(bh / h) * 100}%` });
+        e.title = `${sw.label}: ${sw.pos.filter(Boolean).join(' / ')}`; e.innerHTML = '<i></i>';
+        const allowed = sw.allow, n = sw.pos.length;
+        // click: upper/left half one position back, lower/right half one forward (skipping what the app may not set)
+        e.onclick = async (ev) => {
+          if (sw.kind === 'readonly') return; const r = e.getBoundingClientRect(), at = ovh.last?.switches?.[id];
+          if (sw.kind === 'moment') return post('/api/overhead', { id, to: 0 }).then(x => { $('ovhMsg').textContent = x.ok ? '' : x.text; });
+          const back = opt.knob ? ev.clientX < r.left + r.width / 2 : ev.clientY < r.top + r.height / 2; // screen coordinates, also on the turned panel
+          let step = (back ? -1 : 1) * (opt.flip ? -1 : 1), to = (at ?? 0) + step;
+          while (to >= 0 && to < n && !allowed.includes(to)) to += step;
+          if (to < 0 || to >= n) return;
+          e.classList.add('going'); const x = await post('/api/overhead', { id, to }).catch(() => ({ ok: false, text: 'No answer' }));
+          e.classList.remove('going'); $('ovhMsg').textContent = x.ok ? '' : x.text;
+        };
+        inner.appendChild(e); OT.els.push({ e, id, n, opt, kind: sw.kind });
+      }
+      frame.appendChild(inner); sec.appendChild(frame); host.appendChild(sec);
+    }
+    $('ovh').parentElement.insertBefore(host, $('ovh')); document.body.classList.add('ovh-tex');
+    lookButton('ovh', $('vovh').querySelector('.pane'), 'Switch between the drawn overhead and the Zibo panel textures');
+    if (ovh.last) renderOvhTex(ovh.last);
+  };
+  img.src = '/api/zibo/texture/overhead';
+}
+function renderOvhTex(o) {
+  for (const { e, id, n, opt, kind } of OT.els) {
+    const at = o.switches[id]; e.classList.toggle('nodata', at == null);
+    if (at == null || kind === 'moment') continue;
+    let f = n > 1 ? at / (n - 1) : 0; if (opt.flip) f = 1 - f;
+    if (opt.knob) e.style.setProperty('--ang', `${-60 + f * 120}deg`); else e.style.setProperty('--f', f);
+    e.dataset.on = String(at);
+  }
+}
 function renderOvh(o) {
+  if (o) { ovh.last = o; if (OT.els.length) renderOvhTex(o); }
   if (!o || !ovh.layout) return;
   document.querySelectorAll('#ovh .seg').forEach(seg => { const at = o.switches[seg.dataset.sw];
     seg.querySelectorAll('button').forEach(b => { const i = Number(b.dataset.i); b.classList.toggle('at', at === i); b.classList.toggle('going', ovh.going[seg.dataset.sw] === i && at !== i); }); });
@@ -503,7 +700,72 @@ mbtn('mcpBot', 'V/S', 'vs_press', 'apVs');
 mbtn('mcpBot', 'CMD A', 'cmd_a_press', 'apCmdA'); mbtn('mcpBot', 'CMD B', 'cmd_b_press', 'apCmdB');
 mbtn('mcpBot', 'CWS A', 'cws_a_press', 'apCwsA'); mbtn('mcpBot', 'CWS B', 'cws_b_press', 'apCwsB');
 msw('mcpBot', 'A/P DISENGAGE', 'disconnect_toggle', 'apDisc', v => v > 0.5 ? 'DISENG' : 'NORM');
+// ---- MCP with the Zibo texture (738cockpit_pedestal_glare.dds, converted by the server). Boxes in texture pixels,
+// measured on the 4096 px texture; panel crop x 1690..4040, y 455..850.
+const MT = { x: 1690, y: 455, w: 2350, h: 395, wins: [], caps: [], sws: [] };
+const mpos = (el, x1, y1, x2, y2) => Object.assign(el.style, { left: `${(x1 - MT.x) / MT.w * 100}%`, top: `${(y1 - MT.y) / MT.h * 100}%`, width: `${(x2 - x1) / MT.w * 100}%`, height: `${(y2 - y1) / MT.h * 100}%` });
+const P = (px, py) => [1640 + px * 2, 420 + py * 2]; // measuring grid: half scale from (1640, 420)
+// The textured MCP and overhead are optional (the owner preferred the drawn ones): a button in each tab switches them on,
+// and the choice is remembered in this browser
+const look = (k) => { try { return localStorage.getItem('zibo-look-' + k) === 'on'; } catch { return false; } };
+function lookButton(k, pane, label) {
+  const b = document.createElement('button'); b.className = 'q looktog'; const set = () => { b.textContent = look(k) ? 'Drawn look' : 'Zibo look'; document.body.classList.toggle(k + '-on', look(k)); };
+  b.onclick = () => { try { localStorage.setItem('zibo-look-' + k, look(k) ? 'off' : 'on'); } catch {} set(); }; set();
+  b.title = label; pane.insertBefore(b, pane.firstChild);
+}
+function buildMcpTex() {
+  const root = $('mcpTex'), img = new Image();
+  img.onload = () => {
+    root.innerHTML = ''; root.appendChild(img); root.hidden = false; document.body.classList.add('mcp-tex');
+    lookButton('mcp', $('vmcp').querySelector('.pane'), 'Switch between the drawn MCP and the Zibo panel texture');
+    const box = (cls, a, b, tag = 'button') => { const e = document.createElement(tag); e.className = cls; mpos(e, ...P(...a), ...P(...b)); root.appendChild(e); return e; };
+    // windows: value, how to set it by typing
+    const W = (a, b, key, set, fmt) => { const e = box('win', a, b); e.setAttribute('aria-label', set || key); MT.wins.push([e, key, fmt]);
+      if (set) e.onclick = () => { if (e.querySelector('input')) return; const i = document.createElement('input'); i.inputMode = 'numeric'; e.textContent = ''; e.appendChild(i); i.focus();
+        i.onkeydown = (k) => { if (k.key === 'Enter') { mcp({ set, value: Number(i.value) }); i.blur(); } if (k.key === 'Escape') i.blur(); }; i.onblur = () => { e.innerHTML = ''; }; }; };
+    const spd = (v) => (v < 1 ? v.toFixed(2).replace(/^0/, '') : String(Math.round(v))), p3 = (v) => String(Math.round(v) % 360).padStart(3, '0');
+    W([80, 55], [135, 85], 'apCrs', null, p3); W([240, 55], [375, 85], 'mcpSpd', 'spd', spd); W([458, 55], [525, 85], 'mcpHdg', 'hdg', p3);
+    W([620, 55], [760, 85], 'mcpAlt', 'alt', (v) => String(Math.round(v))); W([780, 55], [905, 85], 'mcpVs', 'vs', (v) => (v > 0 ? '+' : '') + Math.round(v)); W([1068, 55], [1125, 85], 'apCrsR', null, p3);
+    // mode buttons with their light
+    const C = (a, b, label, action, light) => { const e = box('cap', a, b); e.innerHTML = label; e.onclick = () => mcp({ action }); MT.caps.push([e, light]); };
+    C([172, 160], [220, 205], 'N1', 'n1_press', 'apN1'); C([227, 160], [275, 205], 'SPEED', 'speed_press', 'apSpeed');
+    C([388, 40], [440, 90], 'VNAV', 'vnav_press', 'apVnav'); C([388, 160], [440, 205], 'LVL<br>CHG', 'lvl_chg_press', 'apLvlChg');
+    C([468, 160], [520, 205], 'HDG<br>SEL', 'hdg_sel_press', 'apHdgSel'); C([550, 40], [600, 90], 'LNAV', 'lnav_press', 'apLnav');
+    C([550, 100], [600, 150], 'VOR<br>LOC', 'vorloc_press', 'apVorLoc'); C([550, 160], [600, 205], 'APP', 'app_press', 'apApp');
+    C([660, 160], [708, 205], 'ALT<br>HLD', 'alt_hld_press', 'apAltHld'); C([718, 160], [768, 205], 'V/S', 'vs_press', 'apVs');
+    C([932, 55], [983, 105], 'CMD', 'cmd_a_press', 'apCmdA'); C([995, 55], [1045, 105], 'CMD', 'cmd_b_press', 'apCmdB');
+    C([932, 112], [983, 160], 'CWS', 'cws_a_press', 'apCwsA'); C([995, 112], [1045, 160], 'CWS', 'cws_b_press', 'apCwsB');
+    // knobs: left half turns down, right half up; the mouse wheel works on the whole knob
+    const K = (cx, cy, r, dn, up, label) => { const [x, y] = P(cx, cy), R = r * 2;
+      for (const [cls, act, x1, x2] of [['hot dn', dn, x - R, x], ['hot up', up, x, x + R]]) { const e = document.createElement('button'); e.className = cls; e.setAttribute('aria-label', `${label} ${cls.endsWith('dn') ? 'down' : 'up'}`);
+        mpos(e, x1, y - R, x2, y + R); e.onclick = () => mcp({ action: act }); e.onwheel = (w) => { w.preventDefault(); mcp({ action: w.deltaY < 0 ? up : dn }); }; root.appendChild(e); } };
+    K(105, 128, 24, 'course_pilot_dn', 'course_pilot_up', 'Course L'); K(338, 148, 24, 'spd_dn', 'spd_up', 'Speed'); K(490, 128, 22, 'heading_dn', 'heading_up', 'Heading');
+    K(685, 128, 24, 'altitude_dn', 'altitude_up', 'Altitude'); K(1115, 128, 24, 'course_copilot_dn', 'course_copilot_up', 'Course R');
+    // push buttons on the knobs (C/O, SPD INTV, ALT INTV) and the V/S wheel (up = nose up)
+    const H = (cx, cy, r, action, label) => { const [x, y] = P(cx, cy), R = r * 2; const e = document.createElement('button'); e.className = 'hot'; e.setAttribute('aria-label', label); mpos(e, x - R, y - R, x + R, y + R); e.onclick = () => mcp({ action }); root.appendChild(e); };
+    H(280, 128, 16, 'change_over_press', 'IAS MACH change over'); H(385, 128, 16, 'spd_interv', 'Speed intervention'); H(740, 128, 16, 'alt_interv', 'Altitude intervention');
+    const vs = box('hot', [855, 115], [900, 205]); vs.style.borderRadius = '40%'; vs.setAttribute('aria-label', 'V/S wheel: click the top half to climb, bottom half to descend, or use the mouse wheel');
+    vs.onclick = (ev) => { const r = vs.getBoundingClientRect(); mcp({ action: ev.clientY < r.top + r.height / 2 ? 'vs_up' : 'vs_dn' }); };
+    vs.onwheel = (w) => { w.preventDefault(); mcp({ action: w.deltaY < 0 ? 'vs_up' : 'vs_dn' }); };
+    // switches: A/T ARM, both F/D, A/P disengage bar
+    const SW = (a, b, action, key, cls = 'sw') => { const e = box(cls, a, b); e.innerHTML = '<i></i>'; e.setAttribute('aria-label', action); e.onclick = () => mcp({ action }); MT.sws.push([e, key]); };
+    SW([183, 70], [213, 115], 'autothrottle_arm_toggle', 'apAtArm'); SW([138, 160], [162, 205], 'flight_director_toggle', 'apFd'); SW([1058, 160], [1082, 205], 'flight_director_fo_toggle', 'apFdFo');
+    SW([935, 185], [1045, 212], 'disconnect_toggle', 'apDisc', 'bar');
+  };
+  img.onerror = () => { root.hidden = true; document.body.classList.remove('mcp-tex'); };
+  img.alt = ''; img.src = '/api/zibo/texture/glare';
+}
+buildMcpTex();
+function renderMcpTex(s) {
+  if ($('mcpTex').hidden) return;
+  for (const [e, key, fmt] of MT.wins) { if (e.querySelector('input')) continue; const v = s[key];
+    const blank = key === 'mcpVs' && !((s.mcpVsShow || 0) > 0.5) && !((s.apVs || 0) > 0.5);
+    e.classList.toggle('blank', blank); e.textContent = v == null ? '' : blank ? '' : fmt(v); }
+  for (const [e, k] of MT.caps) e.classList.toggle('lit', (s[k] || 0) > 0.5);
+  for (const [e, k] of MT.sws) e.classList.toggle('on', (s[k] || 0) > 0.5);
+}
 function renderMcp(s) {
+  renderMcpTex(s);
   for (const [k, b] of Object.entries(MCP_LIGHTS)) b.classList.toggle('lit', (s[k] || 0) > 0.5);
   for (const [v, key, fmt] of MCP_WIN) { if (v.dataset.editing) continue; const x = s[key]; const blank = key === 'mcpVs' && !((s.mcpVsShow || 0) > 0.5) && !((s.apVs || 0) > 0.5); v.classList.toggle('blank', blank); v.textContent = x == null ? '—' : (blank ? '' : fmt(x)); }
   for (const [b, key, fmt] of MCP_SW) { const x = s[key] || 0; b.querySelector('b').textContent = fmt(x); b.classList.toggle('on', x > 0.5 && key !== 'apDisc'); b.classList.toggle('warn', key === 'apDisc' && x > 0.5); }
@@ -511,7 +773,7 @@ function renderMcp(s) {
 // CDU (Zibo 737NG layout, colour layers, PC keyboard)
 const cduKey = (key) => post('/api/cdu', { key });
 for (let i = 1; i <= 6; i++) for (const side of ['L', 'R']) { const b = document.createElement('button'); b.setAttribute('aria-label', `LSK ${i}${side}`); b.title = side === 'L' ? `F${i}` : `Shift+F${i}`; b.onclick = () => cduKey(`${i}${side}`); $(side === 'L' ? 'lskL' : 'lskR').appendChild(b); }
-const mk = (host, label, key, cls = '') => { const b = document.createElement('button'); b.className = 'ck2 ' + cls; b.innerHTML = label; if (key) b.onclick = () => cduKey(key); else b.classList.add('blank'); $(host).appendChild(b); return b; };
+const mk = (host, label, key, cls = '') => { const b = document.createElement('button'); b.className = 'ck2 ' + cls; b.innerHTML = label; b.dataset.key = key || ''; if (key) b.onclick = () => cduKey(key); else b.classList.add('blank'); $(host).appendChild(b); return b; };
 [['INIT<br>REF','init_ref'],['RTE','rte'],['CLB','clb'],['CRZ','crz'],['DES','des'],['','']].forEach(([l,k]) => mk('fkeys', l, k));
 [['MENU','menu'],['LEGS','legs'],['DEP<br>ARR','dep_app'],['HOLD','hold'],['PROG','prog'],['EXEC','exec','exec']].forEach(([l,k,c]) => mk('fkeys', l, k, c));
 [['N1<br>LIMIT','n1_lim'],['FIX','fix'],['','']].forEach(([l,k]) => mk('fkeys', l, k));
@@ -530,6 +792,82 @@ function layer(c, specs) {
   }
   return out;
 }
+// Each line select key sits at the height of its data line on the screen, measured (label rows use a smaller font,
+// so a fixed spacing drifts line by line; measuring works at any window or phone size)
+// ---- Zibo look: the CDU drawn with the Zibo's own textures (738cockpit_overhead2.png, 4096 px), served from this
+// PC's X-Plane folder. Sprite boxes [centre x, centre y, width, height] measured on that texture.
+const TEX = { url: '/api/zibo/texture/overhead2', size: 4096, ok: false,
+  bezel: { x: 3200, y: 1660, w: 820, h: 630, scr: [3340, 1744, 540, 486], lskX: [3254, 3964], lskY: [1830, 1892, 1954, 2016, 2080, 2144] }, sprites: {} };
+(() => {
+  const S = TEX.sprites, fn = (k, cx, cy) => (S[k] = [cx, cy, 105, 70]);
+  fn('init_ref', 2497, 3320); fn('rte', 2615, 3320); fn('clb', 2732, 3320); fn('crz', 2847, 3320); fn('des', 2962, 3320);
+  fn('menu', 2497, 3410); fn('legs', 2615, 3410); fn('dep_app', 2732, 3410); fn('hold', 2847, 3410); fn('prog', 2962, 3410);
+  fn('n1_lim', 2497, 3500); fn('fix', 2615, 3500); fn('prev_page', 2497, 3590); fn('next_page', 2615, 3590); S.exec = [3080, 3420, 100, 55];
+  'ABCDE FGHIJ KLMNO PQRST UVWXY'.split(' ').concat([['Z', 'SP', 'del', 'slash', 'clr']]).forEach((row, r) =>
+    [...(Array.isArray(row) ? row : row.split(''))].forEach((k, c) => (S[k] = [2720 + c * 99.5, 3510 + r * 100, 84, 84])));
+  [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['period', '0', 'minus']].forEach((row, r) => row.forEach((k, c) => (S[k] = [2420 + c * 96.5, 3707 + r * 93, 90, 90])));
+  const img = new Image(); img.onload = () => { TEX.ok = true; $('cduBox').classList.add('tex'); fitCdu(); }; img.src = TEX.url;
+})();
+// background that shows the texture box [x0, y0, w, h] stretched over an element of size bw x bh
+const texBg = (el, x0, y0, w, h, bw, bh) => { const sx = bw / w, sy = bh / h; el.style.backgroundImage = `url(${TEX.url})`;
+  el.style.backgroundSize = `${TEX.size * sx}px ${TEX.size * sy}px`; el.style.backgroundPosition = `${-x0 * sx}px ${-y0 * sy}px`; };
+function skinCdu() {
+  if (!TEX.ok) return false;
+  const top = document.querySelector('#cduBox .cdu-top'), B = TEX.bezel, k = top.clientWidth / B.w;
+  top.style.height = `${Math.round(B.h * k)}px`; texBg(top, B.x, B.y, B.w, B.h, top.clientWidth, B.h * k);
+  const [sx, sy, sw, sh] = B.scr, scr = $('scr'), rowH = (62 / 2) * k;
+  Object.assign(scr.style, { left: `${(sx - B.x) * k}px`, top: `${(sy - B.y) * k}px`, width: `${sw * k}px`, height: `${sh * k}px` });
+  scr.style.setProperty('--rowh', `${rowH}px`);
+  // data line n sits on LSK n: line 1 is the 3rd row (title, label, data), so its centre is 2.5 rows from the top
+  scr.style.paddingTop = `${(B.lskY[0] - sy) * k - 2.5 * rowH}px`;
+  const cs = getComputedStyle(scr), inner = scr.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  scr.style.letterSpacing = '0px';
+  const probe = document.createElement('span'); probe.style.cssText = 'position:absolute;visibility:hidden;display:inline-block;white-space:pre;font-size:100px';
+  probe.textContent = 'W'.repeat(24); scr.appendChild(probe); const w100 = probe.getBoundingClientRect().width / cduScale; probe.remove();
+  // the line height limits the font; like the narrow, tall CDU characters, the rest of the width becomes letter spacing
+  const font = Math.min(rowH * 0.92, (inner / w100) * 100);
+  scr.style.fontSize = `${font.toFixed(1)}px`;
+  scr.style.letterSpacing = `${Math.max(0, (inner - (w100 * font) / 100) / 24).toFixed(2)}px`;
+  ['lskL', 'lskR'].forEach((id, side) => $(id).querySelectorAll('button').forEach((b, i) => {
+    Object.assign(b.style, { left: `${(B.lskX[side] - B.x - 30) * k}px`, top: `${(B.lskY[i] - B.y - 18) * k}px`, width: `${60 * k}px`, height: `${36 * k}px` }); }));
+  document.querySelectorAll('#cduBox .ck2[data-key]').forEach((b) => { const s = TEX.sprites[b.dataset.key]; if (!s) return;
+    texBg(b, s[0] - s[2] / 2, s[1] - s[3] / 2, s[2], s[3], b.offsetWidth, b.offsetHeight); });
+  return true;
+}
+let cduScale = 1; // the whole CDU is scaled to fit the window height (see fitCdu); screen measures are divided by it
+function alignLsk() {
+  if (TEX.ok) return; // Zibo look: the keys sit on the bezel and the lines are placed on them (skinCdu)
+  const rows = [...$('scr').querySelectorAll('.row')].slice(1, 7); if (rows.length < 6) return;
+  for (const side of ['lskL', 'lskR']) {
+    const col = $(side), base = col.getBoundingClientRect().top, btns = col.querySelectorAll('button');
+    rows.forEach((r, i) => { const b = btns[i]; if (!b) return; const rr = r.getBoundingClientRect(); b.style.top = `${Math.round((rr.top - base + rr.height / 2) / cduScale - b.offsetHeight / 2)}px`; });
+  }
+}
+// The 24 CDU columns fill the screen width, as on the real CDU: font size from the measured width of 24 characters
+function fitCdu() {
+  const scr = $('scr'); if (!scr || !scr.clientWidth) return;
+  const box = $('cduBox'); box.style.transform = ''; box.style.marginBottom = ''; cduScale = 1; // measure unscaled
+  if (skinCdu()) return scaleCdu(box);
+  const cs = getComputedStyle(scr), inner = scr.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  // 24 characters measured inside the screen itself (same font as the lines), then scaled to the inner width
+  const probe = document.createElement('span'); probe.style.cssText = 'position:absolute;visibility:hidden;display:inline-block;white-space:pre';
+  probe.textContent = 'W'.repeat(24); scr.appendChild(probe);
+  const fs = parseFloat(cs.fontSize), w = probe.getBoundingClientRect().width; probe.remove();
+  if (w > 0) scr.style.fontSize = `${Math.min(30, Math.floor(fs * (inner / w) * 10) / 10)}px`;
+  scaleCdu(box);
+}
+// On a PC window, the whole CDU (screen and keys) is scaled down to fit the window height: no scrolling to reach a
+// key. Not on a phone: the keys would get too small for a finger, so the page scrolls there.
+function scaleCdu(box) {
+  const natural = box.offsetHeight, avail = window.innerHeight - box.getBoundingClientRect().top - 12;
+  cduScale = window.innerWidth >= 700 && natural > 0 && avail > 300 ? Math.min(1, avail / natural) : 1;
+  if (cduScale < 1) { box.style.transformOrigin = 'top center'; box.style.transform = `scale(${cduScale})`; box.style.marginBottom = `${-Math.round(natural * (1 - cduScale))}px`; }
+  alignLsk();
+}
+let cduFitted = false;
+window.addEventListener('resize', fitCdu);
+if (document.fonts) document.fonts.ready.then(fitCdu);
+document.querySelector('.tabs button[data-v="vcdu"]')?.addEventListener('click', () => setTimeout(fitCdu, 50));
 function renderCdu(c) {
   if (!c) return;
   let h = `<span class="row">${layer(c, [['Line00_I','c-i'],['Line00_M','c-m'],['Line00_G','c-g'],['Line00_C','c-c'],['Line00_L','c-w'],['Line00_S','c-s']])}</span>`;
@@ -540,6 +878,7 @@ function renderCdu(c) {
   }
   h += `<span class="row">${layer(c, [['Line_entry_I','c-i'],['Line_entry','c-w']])}</span>`;
   $('scr').innerHTML = h;
+  if (!cduFitted) { cduFitted = true; fitCdu(); } else alignLsk();
 }
 function renderAnnun(s) {
   if (execBtn) execBtn.classList.toggle('lit', (s.fmcExec || 0) > 0.5);
@@ -583,7 +922,7 @@ es.onmessage = (e) => {
   $('mcp').textContent = `${fmt(s.mcpSpd)} ${String(Math.round(s.mcpHdg ?? 0)).padStart(3,'0')} ${fmt(s.mcpAlt)}`;
   $('vsp').textContent = s.v1 > 0 ? `${fmt(s.v1)} ${fmt(s.vr)} ${fmt(s.v2)}` : '--';
   $('abx').textContent = `${s.autobrakeTxt} · ${s.xpdrTxt}`; $('fuel').textContent = fmt(s.fuel); $('fps').textContent = fmt(s.fps);
-  const ll = [s.lat, s.lon]; plane.setLatLng(ll); plane.setIcon(planeIcon(s.hdg ?? 0));
+  const ll = [s.lat, s.lon]; placePlane(ll, s.hdg ?? 0); drawTaxi(s.taxi);
   if (follow) map.panTo(ll, { animate: false });
   $('calt').textContent = `${fmt(s.alt)} ft`; $('cgs').textContent = `${fmt(s.gs * 1.94384)} kt`; $('cvs').textContent = `${fmt(s.vs)} fpm`;
   $('chdg').textContent = String(Math.round(s.hdg ?? 0) % 360).padStart(3, '0') + '°'; $('csq').textContent = String(Math.round(s.squawk ?? 0)).padStart(4, '0');

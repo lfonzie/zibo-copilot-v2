@@ -6,7 +6,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { loadConfig } = require("./config.cjs");
+const { loadConfig, findZiboDir } = require("./config.cjs");
 const compat = require("./compat.cjs");
 const { createVoice } = require("./voice.cjs");
 const { parseAltimeter, altimeterReadback } = require("./lib/altimetro.cjs");
@@ -16,6 +16,12 @@ const { createQueue } = require("./lib/fila.cjs");
 const { needsConfirm, CONFIRM, NEGATIVE } = require("./lib/fala.cjs");
 const { Logbook } = require("./lib/debrief.cjs");
 const EFB = require("./lib/efb.cjs");
+const TAXI = require("./lib/taxi.cjs");
+let taxiRoute = null; // the last taxi clearance drawn on the map
+// Zibo textures the app may show, read from the local X-Plane folder at runtime (never copied into git). DDS ones are
+// converted to PNG once, in a worker thread, and cached in <cacheDir>.
+const DDS = require("./lib/dds.cjs");
+const ZIBO_TEX = { overhead2: "738cockpit_overhead2.png", glare: "738cockpit_pedestal_glare.dds", overhead: "738cockpit_overhead.dds" };
 const { buildChecklists, runChecklist: runChecklistItems, RESPONSE: CK_RESPONSE, REPEAT: CK_REPEAT, SKIP: CK_SKIP } = require("./lib/checklists.cjs");
 const { next: nextPhase, LABEL: PHASE_LABEL, SUGGEST: PHASE_SUGGEST } = require("./lib/fases.cjs");
 const acesso = require("./lib/acesso.cjs");
@@ -40,6 +46,8 @@ let profile = { datarefs: {}, commands: {} }; let simMajor = null;
 // Pairing code for other devices (phone). Kept in a local file, not in git; delete the file to unpair everything.
 const ACCESS = acesso.loadOrCreateCode(CFG.accessFile);
 const lanUrls = () => Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => `http://${i.address}:${PORT}/pair?code=${ACCESS}`);
+// The Zibo folder inside X-Plane (setting xplane.ziboDir, else found by its b738.acf), for the xlua helper and textures
+const ZIBO_DIR = CFG.xplane.ziboDir || findZiboDir(XP_DIR);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- Simulator connection: UDP (default, X-Plane 11 and 12) or the X-Plane 12 web API ----------
@@ -60,6 +68,7 @@ const BASE_REFS = {
   apCwsA: "laminar/B738/autopilot/cws_a_status", apCwsB: "laminar/B738/autopilot/cws_b_status", apAt: "laminar/B738/autopilot/autothrottle_status1",
   apMaster: "laminar/B738/autopilot/master_capt_status", apAtArm: "laminar/B738/autopilot/autothrottle_arm_pos", apFd: "laminar/B738/autopilot/flight_director_pos",
   apDisc: "laminar/B738/autopilot/disconnect_pos", apBank: "laminar/B738/autopilot/bank_angle_pos", apCrs: "laminar/B738/autopilot/course_pilot",
+  apFdFo: "laminar/B738/autopilot/flight_director_fo_pos", apCrsR: "laminar/B738/autopilot/course_copilot",
   // MCP dials. Speed is the sim dial: the app writes it and the Zibo window follows it
   mcpSpd: "sim/cockpit2/autopilot/airspeed_dial_kts_mach", mcpHdg: "laminar/B738/autopilot/mcp_hdg_dial", mcpAlt: "laminar/B738/autopilot/mcp_alt_dial",
   mcpVs: "sim/cockpit2/autopilot/vvi_dial_fpm", mcpVsShow: "laminar/B738/autopilot/ap_vvi_pos",
@@ -92,7 +101,7 @@ const BASE_REFS = {
   rwyL: "laminar/B738/toggle_switch/rwy_light_left", rwyR: "laminar/B738/toggle_switch/rwy_light_right",
   sbLever: "laminar/B738/flt_ctrls/speedbrake_lever",                          // 0 DOWN, 0.0889 ARMED, 1 UP
   gearZibo: "laminar/B738/controls/gear_handle_down",                         // 0 UP, 0.5 OFF, 1 DOWN
-  paused: "sim/time/paused", framePeriod: "sim/time/framerate_period",
+  paused: "sim/time/paused", framePeriod: "sim/time/framerate_period", flightTime: "sim/time/total_flight_time_sec",
   // FMA as the Zibo PFD shows it (values: PFD_* constants in B738.glaresheild.lua; see lib/fma.cjs)
   pfdSpd: "laminar/B738/autopilot/pfd_spd_mode", pfdHdg: "laminar/B738/autopilot/pfd_hdg_mode", pfdAlt: "laminar/B738/autopilot/pfd_alt_mode",
   pfdHdgArm: "laminar/B738/autopilot/pfd_hdg_mode_arm", pfdAltArm: "laminar/B738/autopilot/pfd_alt_mode_arm",
@@ -182,9 +191,25 @@ function checkSimVersion() {
   log("info", `X-Plane ${compat.describeVersion(state.simVersion)} detected`);
 }
 const subscribeLen = () => sim.subscribe(lenEntries(4));
+// A subscription made before a dataref exists stays dead: when X-Plane restarts, the copilot subscribes while the Zibo
+// is still loading, and its laminar/* datarefs (CDU, overhead, FMA) never answer. So everything is subscribed again
+// when the xlua helper appears (the Zibo finished loading, also after an aircraft reload), and 20, 60 and 120 s after
+// X-Plane comes back, in case the helper is not installed.
+const resub = { stale: true, helper: false, timers: [] };
 sim.start(() => { subscribe(true); setInterval(() => {
-  if (Date.now() - state.lastUpdate > 3000) { state.connected = false; subscribe(true); }
-  else if (!cduHelper() && sim.kind === "xp11") subscribeLen(); // helper dataref appears only after the Zibo finishes loading
+  if (Date.now() - state.lastUpdate > 3000) { state.connected = false; resub.stale = true; subscribe(true); return; }
+  // a new session: X-Plane came back, or an aircraft/situation was loaded (its flight time goes back to zero)
+  const reloaded = state.flightTime != null && resub.flightTime != null && state.flightTime < resub.flightTime - 5;
+  resub.flightTime = state.flightTime;
+  if (resub.stale || reloaded) {
+    if (reloaded) log("info", "Aircraft or situation loaded: subscribing again");
+    resub.stale = false; resub.timers.forEach(clearTimeout); resub.timers = [20000, 60000, 120000].map((ms) => setTimeout(() => subscribe(true), ms));
+  }
+  if (sim.kind !== "xp11") return; // the web API sends CDU lines whole and finds late datarefs by itself
+  const h = cduHelper();
+  if (h && !resub.helper) { log("info", "Zibo loaded: subscribing again"); subscribe(true); }
+  resub.helper = h;
+  if (!h) { cduLen.fill(-1); subscribeLen(); } // helper dataref appears only after the Zibo finishes loading
 }, 3000); });
 const cduHelper = () => cduLen.some((n) => n > 0);
 // Commands only go out with live data: X-Plane answers RREF at 10 Hz, so 2 s of silence means paused loading, crashed or closed
@@ -342,6 +367,20 @@ async function runCommand(raw, quiet = false, token = { cancelled: false }) {
   if (!fresh()) return r("Unable, no data from the simulator", false);
   let m;
   if ((m = t.match(/^(.+) (checklist)$/))) return runChecklist(m[1], token);
+  // ATC taxi clearance: route on the scenery taxi network (lib/taxi.cjs), shown on the map; it only draws, never moves the aircraft
+  if (/^(clear|cancel|delete) (the )?taxi route$/.test(t)) { taxiRoute = null; return r("Taxi route cleared", true); }
+  if (/^taxi (via|to) /.test(t)) {
+    const p = TAXI.parseTaxi(t); if (!p) return r("Say again the taxi route", false);
+    if (!aptIndex) return r("Unable, airport maps still loading", false);
+    const near = AP.nearest(aptIndex, state.lat, state.lon, 1)[0]; if (!near || near.nm > 5) return r("Unable, no airport here", false);
+    const ap = AP.readAirport(aptIndex, near.icao), names = [...new Set(ap.taxi.edges.map((e) => e[2]).filter(Boolean))];
+    const via = TAXI.resolveNames(p.via, names), unknown = via.filter((v) => !names.includes(v));
+    if (unknown.length) return r(`Unable, no taxiway ${unknown.join(", ")} at ${near.icao}`, false);
+    const res = TAXI.findRoute(ap.taxi, [state.lat, state.lon], via, p.hold);
+    if (!res.ok) return r(res.text, false);
+    taxiRoute = { icao: near.icao, via, hold: p.hold, points: res.points, holdShort: res.holdShort, meters: res.meters, at: Date.now() };
+    return r(`Taxi via ${via.join(", ")}${p.hold ? `, hold short runway ${p.hold}` : ""}`, true);
+  }
   if ((m = t.match(/^(?:do the |run the )?(.+?) (flow|procedure)$/))) return runFlow(m[1], token);
   if ((m = t.match(/^flaps? (.+)$/))) {
     const d = parseFlaps(m[1]); if (d === null) return r(`Unable, flaps ${m[1]}`, false);
@@ -484,7 +523,9 @@ const CDU_KEYS = new Set(["1L", "2L", "3L", "4L", "5L", "6L", "1R", "2R", "3R", 
 // MCP buttons and knobs: only these Zibo commands (from the b738_cockpit.obj manipulators) are accepted
 const MCP_CMDS = new Set(["n1_press","speed_press","vnav_press","lvl_chg_press","hdg_sel_press","lnav_press","vorloc_press","app_press","alt_hld_press","vs_press",
   "cmd_a_press","cmd_b_press","cws_a_press","cws_b_press","autothrottle_arm_toggle","flight_director_toggle","disconnect_toggle","change_over_press","spd_interv","alt_interv",
-  "heading_up","heading_dn","altitude_up","altitude_dn","course_pilot_up","course_pilot_dn","bank_angle_up","bank_angle_dn","left_toga_press","left_at_dis_press","capt_disco_press"]);
+  "heading_up","heading_dn","altitude_up","altitude_dn","course_pilot_up","course_pilot_dn","bank_angle_up","bank_angle_dn","left_toga_press","left_at_dis_press","capt_disco_press",
+  // F/O side of the MCP (b738_cockpit.obj: First Officer Flight Director, First Officer HSI OBS)
+  "flight_director_fo_toggle","course_copilot_up","course_copilot_dn"]);
 const MCP_SIM = { spd_up: "sim/autopilot/airspeed_up", spd_dn: "sim/autopilot/airspeed_down", vs_up: "sim/autopilot/vertical_speed_up", vs_dn: "sim/autopilot/vertical_speed_down" };
 function mcpAction(b) {
   const n = Math.max(1, Math.min(50, Number(b.times) || 1));
@@ -670,6 +711,7 @@ function onPhase(from, to) {
   try { flightLog(from, to); } catch (e) { log("info", `Flight log error: ${e.message}`); }
   log("phase", PHASE_LABEL[to]);
   if (to === "taxi_out" || to === "preflight" || to === "pushback" || to === "takeoff") co.said.clear();
+  if (to === "takeoff" || to === "shutdown") taxiRoute = null; // the taxi route is done
   if (to === "go_around") { co.said.clear(); say("Go around"); }
   if (to === "taxi_in") setTimeout(saveFlight, 60000);
 }
@@ -753,6 +795,34 @@ async function metar(ids) {
   return j.map((x) => ({ id: x.icaoId, raw: x.rawOb, taf: x.rawTaf || "", altim: x.altim, wind: `${x.wdir}/${x.wspd}`, decoded: EFB.decodeMetar(x) }));
 }
 
+// ---------- Diagnostics ----------
+const STARTED = Date.now();
+const HELPER_SRC = path.join(__dirname, "..", "aircraft", "xlua", "copilot_cdu", "copilot_cdu.lua");
+const HELPER_DST = ZIBO_DIR ? path.join(ZIBO_DIR, "plugins", "xlua", "scripts", "copilot_cdu", "copilot_cdu.lua") : null;
+const sha = (f) => { try { return require("node:crypto").createHash("sha1").update(fs.readFileSync(f)).digest("hex"); } catch { return null; } };
+// The xlua helper (CDU line lengths, joystick push-to-talk) lives inside the Zibo folder: a Zibo update deletes it
+function helperStatus() { if (!HELPER_DST) return "nozibo"; const dst = sha(HELPER_DST); return dst == null ? "missing" : dst === sha(HELPER_SRC) ? "installed" : "outdated"; }
+function installHelper() {
+  fs.mkdirSync(path.dirname(HELPER_DST), { recursive: true });
+  if (fs.existsSync(HELPER_DST)) fs.copyFileSync(HELPER_DST, `${HELPER_DST}.bak-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`);
+  fs.copyFileSync(HELPER_SRC, HELPER_DST); return helperStatus();
+}
+let voiceListenerSeen = 0;
+function health() {
+  const age = state.lastUpdate ? Date.now() - state.lastUpdate : null;
+  const items = [
+    { id: "sim", label: "X-Plane data", ok: fresh(), text: fresh() ? `${sim.kind === "xp12" ? "web API" : "UDP"}, ${compat.describeVersion(state.simVersion)}, ${Math.round(state.framePeriod ? 1 / state.framePeriod : 0)} fps` : age == null ? "no data yet: is X-Plane running?" : `no data for ${Math.round(age / 1000)} s` },
+    // over UDP a missing dataref reads 0, so the Zibo counts as loaded once its MCP altitude has been seen non-zero
+    { id: "zibo", label: "Zibo loaded", ok: seenNonZero(state, ["mcpAlt"]), text: seenNonZero(state, ["mcpAlt"]) ? "Zibo datarefs answering" : "no Zibo datarefs (another aircraft, or still loading)" },
+    { id: "helper", label: "Copilot xlua helper", ok: helperStatus() === "installed", text: { installed: "installed in the Zibo", missing: "missing (a Zibo update removes it): CDU and joystick PTT need it", outdated: "older version in the Zibo", nozibo: "Zibo folder not found: set xplane.dir (or xplane.ziboDir)" }[helperStatus()], fix: ["missing", "outdated"].includes(helperStatus()) ? "helper" : null },
+    { id: "voice", label: "PC voice listener", ok: Date.now() - voiceListenerSeen < 5000, text: Date.now() - voiceListenerSeen < 5000 ? "listening" : "not running (Windows: scripts/windows/start.cmd or voice-ptt.ps1)" },
+    { id: "airports", label: "Airport maps", ok: !!aptIndex, text: aptIndex ? `${Object.keys(aptIndex).length} airports indexed` : "building the index" },
+    { id: "plan", label: "SimBrief plan", ok: !!route, text: route ? `${route.orig}-${route.dest}` : "none loaded" },
+  ];
+  return { ok: items.every((x) => x.ok), uptimeMin: Math.round((Date.now() - STARTED) / 60000), adapter: sim.kind, items, airac: AIRAC,
+    speaking: voice.speaking(), logbook: logbook.list(1)[0]?.id ?? 0 };
+}
+
 // ---------- EFB: progress, ETA, T/D, fuel, briefing, AIRAC (lib/efb.cjs) ----------
 const AIRAC = (() => { try { return XP_DIR ? EFB.airacRegions(fs.readFileSync(path.join(XP_DIR, "Custom Data", "earth_fix.dat"), "latin1").slice(0, 600)) : []; } catch { return []; } })();
 function efbNow() {
@@ -809,12 +879,29 @@ http.createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       const iv = setInterval(() => res.write(`data: ${JSON.stringify({ ...state, fps: state.framePeriod ? 1 / state.framePeriod : 0, flaps: flapsNow(),
         fma: seenNonZero(state, ["pfdSpd", "pfdHdg", "pfdAlt"]) ? fma(state) : null, gear: gearReal(), flapsReal: flapsReal(),
-        phase: co.phase, phaseLabel: PHASE_LABEL[co.phase], suggest: PHASE_SUGGEST[co.phase], ovh: OVH.view(state, { landingOn }),
+        phase: co.phase, phaseLabel: PHASE_LABEL[co.phase], suggest: PHASE_SUGGEST[co.phase], ovh: OVH.view(state, { landingOn }), taxi: taxiRoute,
         autobrakeTxt: AUTOBRAKE[Math.round(state.autobrake ?? 1)], xpdrTxt: XPDR[Math.round(state.xpdrPos ?? 1)], cdu: cduText(), events: events.slice(-10), simVersionTxt: compat.describeVersion(state.simVersion), voiceBackend: voice.backend })}\n\n`), 250);
       req.on("close", () => clearInterval(iv)); return;
     }
     if (url.pathname === "/api/cmd" && req.method === "POST") { const b = await body(req); return json(res, 200, await handleCommand(b.text, b.confidence == null || !Number.isFinite(Number(b.confidence)) ? undefined : Number(b.confidence))); }
     // for the PC voice listener: is the copilot talking (ignore what the microphone hears) and is the joystick PTT held
+    if (url.pathname === "/api/health") return json(res, 200, health());
+    // Zibo textures for the app's CDU and overhead look, read from the local X-Plane install at runtime (never copied
+    // into the repository: they belong to the Zibo/Laminar). Only these files are served.
+    const tm = url.pathname.match(/^\/api\/zibo\/texture\/([a-z0-9]+)$/);
+    if (tm && Object.hasOwn(ZIBO_TEX, tm[1])) {
+      const src = ZIBO_DIR ? path.join(ZIBO_DIR, "objects", ZIBO_TEX[tm[1]]) : null;
+      if (!src || !fs.existsSync(src)) return json(res, 404, { ok: false, text: "Zibo texture not found" });
+      let f = src;
+      try { if (src.endsWith(".dds")) f = await DDS.ddsAsPngAsync(src, path.join(CFG.cacheDir, `zibo-${tm[1]}.png`)); } catch (e) { return json(res, 500, { ok: false, text: e.message }); }
+      res.writeHead(200, { "content-type": "image/png", "cache-control": "max-age=86400" }); return fs.createReadStream(f).pipe(res);
+    }
+    if (url.pathname === "/api/helper/install" && req.method === "POST") {
+      if (!acesso.isLoopback(req.socket.remoteAddress)) return json(res, 403, { ok: false, text: "Only from this PC" });
+      if (!ZIBO_DIR) return json(res, 404, { ok: false, text: "Zibo folder not found: set xplane.dir (or xplane.ziboDir) in config.json" });
+      try { const st = installHelper(); return json(res, 200, { ok: st === "installed", text: st === "installed" ? "Helper installed. Reload the aircraft in X-Plane to load it." : st }); } catch (e) { return json(res, 500, { ok: false, text: e.message }); }
+    }
+    if (url.pathname === "/api/voice-state") voiceListenerSeen = Date.now();
     if (url.pathname === "/api/voice-state") return json(res, 200, { speaking: voice.speaking(), ptt: state.ptt >= 1, recent: voice.recent().map((x) => x.toLowerCase().replace(/[!?.,]/g, "").replace(/\s+/g, " ").trim()) });
     if (url.pathname === "/api/overhead/layout") return json(res, 200, OVH.layout());
     if (url.pathname === "/api/efb") return json(res, 200, efbNow());

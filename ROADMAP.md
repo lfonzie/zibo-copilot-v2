@@ -17,8 +17,9 @@ Phases run in order. Each item moves to the CHANGELOG when it is merged and test
 * [x] AIRAC updater: backup and rollback
 * [x] Unit tests for the parser (numbers, flaps, autobrake, transponder)
 
-Phases 2 to 8 exist as old stacked pull requests (#7 to #16) on the old folder layout; each will be ported the same
-way, one phase at a time.
+Phases 1 to 8 were ported from the old stacked pull requests (#1 to #16) to this layout (pull requests #18 to #26),
+each with independent reviews; none is flight-tested yet. Next: flight tests, the review follow-ups listed in those
+pull requests, then the candidates in `docs/IDEIAS.md`.
 
 ## Phase 2: contextual copilot (next)
 
@@ -26,30 +27,30 @@ Flight phase state machine (preflight to shutdown, with go-around); checklists a
 and what the Zibo really does; interactive voice checklists (confirm, repeat pending, cancel, resume); no duplicates of the
 Zibo's own callouts.
 
-## Phase 3: flight debrief
+## Phase 3: flight debrief (done, #10)
 
 Local SQLite logbook; times, fuel, planned versus flown profile, touchdown rate and G, approach stability, deviations,
 go-arounds, procedure compliance; post-flight report.
 
-## Phase 4: overhead panel
+## Phase 4: overhead panel (done, #11)
 
 Electrical, APU, fuel, hydraulics, lights, anti-ice, pressurisation, packs and bleed, on real Zibo datarefs; iPhone first.
 
-## Phase 5: navigation and EFB
+## Phase 5: navigation and EFB (done, #12 and #13; terrain profile left)
 
 Map and vertical profile; airport maps from installed scenery (runways, taxiways, gates); SimBrief briefing; METAR and
 TAF; fuel planned versus actual; distance, ETA, top of descent; AIRAC cycle per region.
 
-## Phase 6: voice
+## Phase 6: voice (done, #14; Whisper waits for a download OK)
 
 Offline recognition (Whisper local or other) without hurting sim FPS; joystick push-to-talk; confidence and confirmation
 of ambiguous commands; callout priority; ignore its own synthesized voice; a more natural first officer voice.
 
-## Phase 7: X-Plane 12
+## Phase 7: X-Plane 12 (adapters done, #15; not tried on X-Plane 12)
 
 Separate adapters for XP11 (UDP) and XP12 (official REST and WebSocket API), without forcing a migration.
 
-## Phase 8: overall quality
+## Phase 8: overall quality (#16)
 
 Look at FS2Crew, XChecklist, Little Navmap, Volanta and the Zibo EFB for ideas (no proprietary code); modularity,
 performance, install, diagnostics, recovery, mobile.

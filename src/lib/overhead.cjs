@@ -51,7 +51,8 @@ const OFFON = ["OFF", "ON"], T = R + "toggle_switch/";
 const SWITCHES = {
   // electrical
   battery: { panel: "Electrical", label: "BATTERY", key: "battery", pos: OFFON, kind: "readonly" },
-  stbyPwr: { panel: "Electrical", label: "STANDBY POWER", key: "stbyPwr", pos: ["BAT", "AUTO"], values: [-1, 0], kind: "readonly" },
+  // animation range -1, 0, 1: BAT, OFF, AUTO as on the real switch
+  stbyPwr: { panel: "Electrical", label: "STANDBY POWER", key: "stbyPwr", pos: ["BAT", "OFF", "AUTO"], values: [-1, 0, 1], kind: "readonly" },
   grdPwr: { panel: "Electrical", label: "GRD PWR", kind: "moment", cmd: T + "gpu_dn", lamp: null, action: "ON", ground: [0], needLamps: ["grdPwrAvail"], note: "Spring switch: connects ground power" },
   gen1: { panel: "Electrical", label: "GEN 1", kind: "moment", cmd: T + "gen1_dn", lamp: "genOffBus1", action: "ON" },
   apuGen1: { panel: "Electrical", label: "APU GEN 1", kind: "moment", cmd: T + "apu_gen1_dn", lamp: null, action: "ON", note: "Spring switch: puts the APU on bus 1 (also to take over from an engine generator before shutdown)" },

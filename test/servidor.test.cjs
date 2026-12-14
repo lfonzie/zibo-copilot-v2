@@ -36,7 +36,11 @@ test("copilot server against a fake X-Plane", async (t) => {
   require("node:fs").writeFileSync(routeFile, JSON.stringify({ name: "SBGRSBRJ", orig: "SBGR", dest: "SBRJ", cruise: "24000", fuel: { units: "kgs", ramp: "6800" },
     briefing: { origRwy: "09L", destRwy: "20L", alternate: "SBGL", procedures: ["UTRAP1A"], enrouteSec: 2700 },
     points: [{ id: "SBGR", lat: -23.43, lon: -46.47, alt: 2459, nm: 0, fuel: 6500 }, { id: "MID", lat: -23.2, lon: -45.0, alt: 24000, nm: 82, fuel: 5300 }, { id: "SBRJ", lat: -22.91, lon: -43.16, alt: 11, nm: 185, fuel: 4100 }] }));
-  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_LOGBOOK_DIR: ":memory:", ZC_CACHE_DIR: path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), ZC_XP_DIR: require("node:os").tmpdir(), ZC_ROUTE_FILE: routeFile }, stdio: "ignore" });
+  // an X-Plane folder with an empty Zibo (b738.acf), so the helper install test never touches a real one
+  const xpDir = path.join(require("node:os").tmpdir(), `copilot-xp-${process.pid}`);
+  require("node:fs").mkdirSync(path.join(xpDir, "Aircraft", "B737-800X", "plugins", "xlua", "scripts", "B738.a_fms"), { recursive: true }); require("node:fs").writeFileSync(path.join(xpDir, "Aircraft", "B737-800X", "b738.acf"), "");
+  t.after(() => require("node:fs").rmSync(xpDir, { recursive: true, force: true }));
+  const srv = spawn(process.execPath, [path.join(__dirname, "..", "src", "server.cjs")], { env: { ...process.env, ZC_HTTP_PORT: String(port), ZC_XP_PORT: String(sim.port), ZC_VOICE: "none", ZC_ACCESS_FILE: accessFile, ZC_FO_CALLOUTS: "auto", ZC_LOGBOOK_DIR: ":memory:", ZC_CACHE_DIR: path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), ZC_XP_DIR: xpDir, ZC_ROUTE_FILE: routeFile }, stdio: "ignore" });
   t.after(() => { srv.kill(); sim.close(); for (const f of [accessFile, routeFile]) require("node:fs").rmSync(f, { force: true }); require("node:fs").rmSync(path.join(require("node:os").tmpdir(), `copilot-cache-${process.pid}`), { recursive: true, force: true }); });
   const spoken = async () => { // the "say" events from one frame of the app stream
     const ac = new AbortController(), r = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ac.signal });
@@ -312,6 +316,30 @@ test("copilot server against a fake X-Plane", async (t) => {
     assert.strictEqual(v["sim/cockpit2/controls/parking_brake_ratio"], 1);
     const vs = await (await fetch(`http://127.0.0.1:${port}/api/voice-state`)).json();
     assert.deepStrictEqual(Object.keys(vs).sort(), ["ptt", "recent", "speaking"]);
+  });
+
+  await t.test("everything is subscribed again when an aircraft is loaded (flight time back to zero)", async () => {
+    sim.values["sim/time/total_flight_time_sec"] = 500; await wait(3500);
+    const before = sim.subscriptions();
+    sim.values["sim/time/total_flight_time_sec"] = 1; await wait(3500);
+    const s = await streamOnce();
+    assert.ok(s.events.some((e) => e.text === "Aircraft or situation loaded: subscribing again"));
+    assert.ok(sim.subscriptions() >= before);
+  });
+
+  await t.test("diagnostics: missing helper is found and installed; voice listener seen", async () => {
+    let h = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+    const item = (id) => h.items.find((x) => x.id === id);
+    assert.strictEqual(h.adapter, "xp11"); assert.strictEqual(item("sim").ok, true);
+    assert.strictEqual(item("helper").ok, false); assert.strictEqual(item("helper").fix, "helper");
+    const r = await (await fetch(`http://127.0.0.1:${port}/api/helper/install`, { method: "POST" })).json();
+    assert.strictEqual(r.ok, true, JSON.stringify(r));
+    assert.ok(require("node:fs").existsSync(path.join(xpDir, "Aircraft", "B737-800X", "plugins", "xlua", "scripts", "copilot_cdu", "copilot_cdu.lua")));
+    // without the Zibo texture the CDU keeps its drawn look (the app falls back on the 404)
+    assert.strictEqual((await fetch(`http://127.0.0.1:${port}/api/zibo/texture/overhead2`)).status, 404);
+    await fetch(`http://127.0.0.1:${port}/api/voice-state`);
+    h = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+    assert.strictEqual(item("helper").ok, true); assert.strictEqual(item("voice").ok, true);
   });
 
   await t.test("no command goes out when the sim stops answering", async () => {
