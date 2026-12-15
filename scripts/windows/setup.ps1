@@ -25,7 +25,8 @@ function Get-Node {
   if (-not $rel) { throw 'no Node.js LTS found on nodejs.org' }
   $name = "node-$($rel.version)-win-$arch"
   $base = "https://nodejs.org/dist/$($rel.version)"
-  $tmp = Join-Path $env:TEMP 'zibo-copilot-node'
+  # unpacked inside the copilot folder: Windows PowerShell 5.1 cannot move a folder to another drive (copilot on D:)
+  $tmp = Join-Path $runtime 'download'
   if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
   New-Item -ItemType Directory -Force $tmp | Out-Null
   $zip = Join-Path $tmp "$name.zip"
@@ -54,7 +55,7 @@ function Add-Shortcut {
     $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
     $s.TargetPath = Join-Path $root 'Start-Windows.cmd'
     $s.WorkingDirectory = $root
-    $s.WindowStyle = 7
+    $s.WindowStyle = 1
     $s.Description = 'Start the Zibo Copilot'
     $s.Save()
     New-Item -ItemType Directory -Force $runtime | Out-Null
@@ -62,6 +63,9 @@ function Add-Shortcut {
     Write-Host 'Desktop shortcut "Zibo Copilot" added.'
   } catch { Write-Host "Could not add the desktop shortcut: $($_.Exception.Message)" }
 }
+
+# Already running (started twice, for example from the shortcut)? Then only open the app: exit code 2
+try { if ((Invoke-WebRequest 'http://127.0.0.1:8790/api/health' -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { exit 2 } } catch {}
 
 try { Get-Node } catch {
   Write-Host ''

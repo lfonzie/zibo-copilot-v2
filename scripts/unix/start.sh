@@ -42,6 +42,11 @@ else download_node; NODE="$ROOT/runtime/node/bin/node"; fi
 ZC_SUPERVISED=1; export ZC_SUPERVISED
 PORT=$("$NODE" -e 'try { process.stdout.write(String(require("./src/config.cjs").loadConfig().httpPort)) } catch { process.stdout.write("8790") }' 2>/dev/null)
 URL="http://localhost:${PORT:-8790}/"
+# already running (started twice)? then only open the app
+if curl -fs -m 2 "${URL}api/health" >/dev/null 2>&1; then
+  if [ "$(uname -s)" = Darwin ]; then open "$URL"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$URL" >/dev/null 2>&1; fi
+  echo "The copilot is already running: app opened ($URL)."; exit 0
+fi
 ( sleep 3; if [ "$(uname -s)" = Darwin ]; then open "$URL"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$URL" >/dev/null 2>&1; fi ) &
 echo "Zibo Copilot: the app opens in the browser ($URL). Start X-Plane yourself. Ctrl+C or close this window to stop."
 trap 'echo; echo "Copilot stopped."; exit 0' INT TERM
