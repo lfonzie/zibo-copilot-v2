@@ -57,7 +57,7 @@
 </head>
 <body>
 <div class="wrap">
-  <nav aria-label="Flights"><h1>Logbook · <a href="/">back to the copilot</a></h1><button id="totalsBtn"><span>Totals by month</span><small><a href="/api/logbook.csv" download>Export CSV (spreadsheet)</a></small></button><div id="list"></div></nav>
+  <nav aria-label="Flights"><h1>Logbook · <a href="/">back to the copilot</a></h1><button id="totalsBtn"><span>Totals by month</span></button><a href="/api/logbook.csv" download style="display:block;margin:0 16px 8px;font-size:12px">Export CSV (spreadsheet)</a><div id="list"></div></nav>
   <main id="main"><div class="empty">No flights yet. A flight is logged from pushback or taxi to shutdown.</div></main>
 </div>
 <script>
@@ -84,7 +84,7 @@ async function showTotals() {
     : '<div class="empty">No finished flights yet. A flight counts from pushback or taxi to shutdown.</div>';
   history.replaceState(null, '', '#totals');
 }
-$('totalsBtn').onclick = (e) => { if (e.target.tagName !== 'A') showTotals(); };
+$('totalsBtn').onclick = showTotals;
 
 async function loadList(select) {
   const flights = await fetch('/api/flights').then((r) => r.json());

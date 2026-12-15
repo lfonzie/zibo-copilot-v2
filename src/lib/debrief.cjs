@@ -194,7 +194,12 @@ function totals(flights, monthOf = localMonth) {
 const iso = (t) => (t == null ? "" : new Date(t).toISOString().slice(0, 16).replace("T", " "));
 const hmm = (m) => (m == null ? "" : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`);
 // numbers as they are; text is quoted when needed, and text that a spreadsheet would run as a formula gets a "'"
-const cell = (v) => { if (typeof v === "number") return String(v); const x = String(v ?? ""); return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : /^[=+\-@]/.test(x) ? `'${x}` : x; };
+const cell = (v) => {
+  if (typeof v === "number") return String(v);
+  let x = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`;
+  return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x;
+};
 function csv(flights) {
   const head = ["Flight", "From", "To", "Block out (UTC)", "Takeoff (UTC)", "Landing (UTC)", "Block in (UTC)", "Block time", "Air time", "Fuel used (kg)", "Touchdown (fpm)", "Touchdown (G)", "Grade"];
   const rows = flights.filter(done).sort((a, b) => a.block_out - b.block_out).map((f) => [f.id, f.orig, f.dest, iso(f.block_out), iso(f.takeoff), iso(f.landing), iso(f.block_in),

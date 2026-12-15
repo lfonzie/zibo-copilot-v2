@@ -108,4 +108,6 @@ test("logbook totals by month and CSV export", () => {
   assert.equal(lines[1], "1,SBGR,SBRJ,2026-11-30 22:00,2026-11-30 22:15,2026-11-30 23:15,2026-11-30 23:30,1:30,1:00,2500,-180,1.2,90");
   assert.match(lines[2], /^2,SBRJ,'=cmd,/, "text a spreadsheet would run as a formula is neutralized");
   assert.match(lines[3], /^4,SBKP,SBGR,.*,0:30,,,,,$/);
+  const evil = csv([{ id: 9, orig: '=HYPERLINK("http://x","a")', dest: "\t=1+1", block_out: t0, block_in: t0 + H }]).split("\r\n")[1];
+  assert.ok(evil.startsWith(`9,"'=HYPERLINK(""http://x"",""a"")",'\t=1+1,`), evil);
 });
