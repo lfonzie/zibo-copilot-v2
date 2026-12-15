@@ -22,6 +22,9 @@ Não precisa instalar o Node.js: se o computador não tiver, o script baixa a ve
 pasta `runtime` do próprio copiloto (conferida pela soma de verificação oficial). Nada é instalado no sistema; apagar a
 pasta do copiloto remove tudo. Abra o X-Plane e carregue o Zibo como sempre.
 
+Para atualizar: Status > Settings > **Check for updates** e depois **Update now**. O copiloto baixa a versão mais nova
+do GitHub e mantém suas configurações, voos e diário de bordo.
+
 Para o espelho do CDU e o push-to-talk do joystick, use Status > "Install the helper in the Zibo" no app do PC
 (repita após cada atualização do Zibo).
 

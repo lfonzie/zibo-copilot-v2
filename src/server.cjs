@@ -8,6 +8,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { loadConfig, findZiboDir, findXPlaneDirs, looksLikeXPlane, ROOT } = require("./config.cjs");
 const SETTINGS = require("./lib/settings.cjs");
+const UPDATE = require("./lib/update.cjs");
 const compat = require("./compat.cjs");
 const { createVoice } = require("./voice.cjs");
 const { parseAltimeter, altimeterReadback } = require("./lib/altimetro.cjs");
@@ -883,6 +884,45 @@ async function briefing() {
     fuel: route.fuel, costIndex: route.briefing?.costIndex };
 }
 
+// ---------- Update from the app (Settings): newest commit of the repository in package.json ----------
+const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+const REPO = UPDATE.repoOf(PKG.repository);
+const STAMP = path.join(ROOT, "runtime", "version.json");
+const GH_HEADERS = { "user-agent": "zibo-copilot", accept: "application/vnd.github+json" };
+let updating = false;
+async function updateCheck() {
+  const current = UPDATE.readStamp(STAMP);
+  if (fs.existsSync(path.join(ROOT, ".git"))) return { ok: false, current, text: "This copy is a git clone: update it with git pull" };
+  if (!REPO) return { ok: false, current, text: "No GitHub repository in package.json" };
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO.owner}/${REPO.name}/commits/main`, { headers: GH_HEADERS, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return { ok: false, current, text: `GitHub answered ${r.status}: try again later` };
+    const j = await r.json();
+    const latest = { sha: j.sha, date: j.commit?.committer?.date || j.commit?.author?.date || "", title: String(j.commit?.message || "").split("\n")[0] };
+    return { ok: true, current, latest, available: current?.sha !== latest.sha };
+  } catch (e) { return { ok: false, current, text: `No answer from GitHub (${e.message})` }; }
+}
+async function updateApply(res, b) {
+  const sha = String(b.sha || "");
+  if (!/^[0-9a-f]{40}$/.test(sha)) return json(res, 400, { ok: false, text: "Check for updates first" });
+  if (fs.existsSync(path.join(ROOT, ".git"))) return json(res, 409, { ok: false, text: "This copy is a git clone: update it with git pull" });
+  if (!REPO) return json(res, 409, { ok: false, text: "No GitHub repository in package.json" });
+  if (updating) return json(res, 409, { ok: false, text: "An update is already running" });
+  updating = true;
+  try {
+    const r = await fetch(`https://codeload.github.com/${REPO.owner}/${REPO.name}/tar.gz/${sha}`, { headers: { "user-agent": "zibo-copilot" }, signal: AbortSignal.timeout(120000) });
+    if (!r.ok) throw new Error(`download failed (${r.status})`);
+    const files = UPDATE.plan(UPDATE.parseTar(UPDATE.gunzip(Buffer.from(await r.arrayBuffer()))));
+    const n = UPDATE.apply(ROOT, files);
+    UPDATE.writeStamp(STAMP, { sha, date: String(b.date || ""), installed: new Date().toISOString() });
+    log("info", `Copilot updated (${n} files)`);
+    if (!SUPERVISED) return json(res, 200, { ok: true, restart: false, text: "Updated. Close the copilot window and start it again." });
+    json(res, 200, { ok: true, restart: true, text: "Updated. The copilot is restarting..." });
+    setTimeout(() => process.exit(0), 500);
+  } catch (e) { json(res, 500, { ok: false, text: `Update failed: ${e.message}. Your settings and flights were not touched.` }); }
+  finally { updating = false; }
+}
+
 // ---------- HTTP ----------
 const PUB = path.join(__dirname, "..", "public");
 const json = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
@@ -939,6 +979,12 @@ http.createServer(async (req, res) => {
         json(res, 200, { ok: true, restart: true, text: "Saved. The copilot is restarting..." });
         setTimeout(() => process.exit(0), 500); return;
       }
+    }
+    // Update from the app, only from this PC and only when the pilot asks (lib/update.cjs)
+    if (url.pathname === "/api/update/check" || url.pathname === "/api/update/apply") {
+      if (!acesso.isLoopback(req.socket.remoteAddress)) return json(res, 403, { ok: false, text: "Updates only from the PC running the copilot" });
+      if (url.pathname === "/api/update/check") return json(res, 200, await updateCheck());
+      if (req.method === "POST") return updateApply(res, await body(req));
     }
     // for the PC voice listener: is the copilot talking (ignore what the microphone hears) and is the joystick PTT held
     if (url.pathname === "/api/voice-state") voiceListenerSeen = Date.now();

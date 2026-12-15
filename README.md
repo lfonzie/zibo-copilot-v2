@@ -45,7 +45,7 @@ No Node.js on the computer? The start script downloads the current Node.js LTS f
 folder of the copilot (checked against the official checksums) and uses it from there: nothing is installed in the
 system, and deleting the copilot folder removes everything. Start X-Plane and load the Zibo as usual.
 
-To update: download the new ZIP and copy your `config.json` (and `flights` folder, with your logbook) into it.
+To update: Status > Settings > **Check for updates**, then **Update now**. The copilot downloads the newest version from this GitHub repository (the `repository` in `package.json`) and writes it over its own files; `config.json`, `access-code.txt`, `flights/` (logbook), `cache/` and `runtime/` are kept. A git clone is updated with `git pull` instead.
 
 For the CDU mirror and joystick push-to-talk, use Status > "Install the helper in the Zibo" in the app on the PC (it keeps a dated backup of the previous file), or copy `aircraft/xlua/copilot_cdu/` into `<X-Plane>/Aircraft/<your Zibo folder>/plugins/xlua/scripts/` (again after each Zibo update).
 
