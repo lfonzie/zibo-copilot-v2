@@ -46,8 +46,38 @@ function candidateXPlaneDirs(platform = process.platform, home = os.homedir()) {
   return [path.join(home, "X-Plane 12"), path.join(home, "X-Plane 11"), path.join(home, ".steam", "steam", "steamapps", "common", "X-Plane 12"), path.join(home, ".steam", "steam", "steamapps", "common", "X-Plane 11")];
 }
 
-function detectXPlaneDir(exists = fs.existsSync, platform, home) {
-  return candidateXPlaneDirs(platform, home).find((d) => exists(path.join(d, "Output"))) || "";
+// X-Plane keeps the list of its install folders in a text file, one path per line (X-Plane developer docs,
+// "How To Programmatically Locate X-Plane"): Windows %LOCALAPPDATA%, macOS ~/Library/Preferences, Linux ~/.x-plane.
+// Lines can be stale (X-Plane moved), so each one is checked like the usual folders.
+function installListFiles(platform = process.platform, home = os.homedir(), env = process.env) {
+  const dir = platform === "win32" ? env.LOCALAPPDATA || path.join(home, "AppData", "Local")
+    : platform === "darwin" ? path.join(home, "Library", "Preferences") : path.join(home, ".x-plane");
+  return ["x-plane_install_12.txt", "x-plane_install_11.txt"].map((n) => path.join(dir, n));
+}
+
+function listedXPlaneDirs(readFile = (f) => fs.readFileSync(f, "utf8"), platform, home, env) {
+  const out = [];
+  for (const f of installListFiles(platform, home, env)) {
+    let text = ""; try { text = readFile(f); } catch { continue; }
+    for (const line of String(text).split(/\r?\n/)) {
+      const d = line.trim().replace(/[\\/]+$/, "");
+      if (d && !out.includes(d)) out.push(d);
+    }
+  }
+  return out;
+}
+
+// A folder counts as X-Plane when it has Resources or Output inside
+const looksLikeXPlane = (d, exists = fs.existsSync) => !!d && (exists(path.join(d, "Resources")) || exists(path.join(d, "Output")));
+
+// Every X-Plane folder found on this computer: X-Plane's own list first (12, then 11), then the usual folders
+function findXPlaneDirs({ exists = fs.existsSync, readFile, platform, home, env } = {}) {
+  const all = [...listedXPlaneDirs(readFile, platform, home, env), ...candidateXPlaneDirs(platform, home)];
+  return all.filter((d, i) => all.indexOf(d) === i && looksLikeXPlane(d, exists));
+}
+
+function detectXPlaneDir(exists = fs.existsSync, platform, home, readFile, env) {
+  return findXPlaneDirs({ exists, readFile, platform, home, env })[0] || "";
 }
 
 function fromEnv(env) {
@@ -83,12 +113,12 @@ function findZiboDir(xpDir, fsm = fs) {
   return "";
 }
 
-function loadConfig({ file = path.join(ROOT, "config.json"), env = process.env, exists = fs.existsSync } = {}) {
+function loadConfig({ file = path.join(ROOT, "config.json"), env = process.env, exists = fs.existsSync, readFile } = {}) {
   let user = {};
   if (exists(file)) user = JSON.parse(fs.readFileSync(file, "utf8"));
   const cfg = deepMerge(deepMerge(DEFAULTS, user), fromEnv(env));
-  if (!cfg.xplane.dir) cfg.xplane.dir = detectXPlaneDir(exists);
+  if (!cfg.xplane.dir) cfg.xplane.dir = detectXPlaneDir(exists, undefined, undefined, readFile);
   return cfg;
 }
 
-module.exports = { DEFAULTS, loadConfig, findZiboDir, deepMerge, candidateXPlaneDirs, detectXPlaneDir, fromEnv, ROOT };
+module.exports = { DEFAULTS, loadConfig, findZiboDir, deepMerge, candidateXPlaneDirs, detectXPlaneDir, findXPlaneDirs, installListFiles, listedXPlaneDirs, looksLikeXPlane, fromEnv, ROOT };

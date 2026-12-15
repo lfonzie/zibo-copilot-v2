@@ -6,14 +6,24 @@ Funciona pela interface UDP oficial do X-Plane (porta 49000), que é igual no 11
 
 **Regra de projeto:** o copiloto nunca age sozinho. Só executa o que você manda; os callouts são apenas fala.
 
-## Começar
+## Instalar e abrir
 
-1. Instale o [Node.js](https://nodejs.org) 18 ou mais novo.
-2. Copie `config.example.json` para `config.json` e preencha a pasta do X-Plane e o Pilot ID do SimBrief.
-3. Rode `npm start` e abra http://localhost:8790.
-4. Para o espelho do CDU, copie `aircraft/xlua/copilot_cdu/` para `<X-Plane>/Aircraft/<pasta do Zibo>/plugins/xlua/scripts/` (repita após cada atualização do Zibo).
+1. Baixe o copiloto: no GitHub, **Code > Download ZIP**, e descompacte onde quiser (por exemplo na Área de Trabalho).
+2. Abra com dois cliques:
+   - **Windows:** `Start-Windows.cmd`. Se o Windows disser que protegeu o computador, clique em *Mais informações* >
+     *Executar assim mesmo* (só na primeira vez). Ele cria o atalho **Zibo Copilot** na Área de Trabalho para as
+     próximas vezes.
+   - **Mac:** `Start-Mac.command`. Na primeira vez, clique com o botão direito > *Abrir* > *Abrir*.
+   - **Linux:** `sh scripts/unix/start.sh`.
+3. O app abre no navegador (http://localhost:8790). Na primeira vez abre a tela **Settings**: digite o Pilot ID do
+   SimBrief, se usar, e confira a pasta do X-Plane (normalmente encontrada sozinha). Depois ela fica em Status > Settings.
 
-No Windows, `scripts\windows\start.cmd` sobe o servidor, o reconhecimento de voz (segure Ctrl direito) e abre o app.
+Não precisa instalar o Node.js: se o computador não tiver, o script baixa a versão LTS oficial do nodejs.org para a
+pasta `runtime` do próprio copiloto (conferida pela soma de verificação oficial). Nada é instalado no sistema; apagar a
+pasta do copiloto remove tudo. Abra o X-Plane e carregue o Zibo como sempre.
+
+Para o espelho do CDU e o push-to-talk do joystick, use Status > "Install the helper in the Zibo" no app do PC
+(repita após cada atualização do Zibo).
 
 Detalhes, configurações e compatibilidade: veja o [README em inglês](README.md) e [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 

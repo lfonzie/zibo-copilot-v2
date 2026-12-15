@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased: easy install (15/12/2026)
+
+* One double-click to start: `Start-Windows.cmd` (Windows) and `Start-Mac.command` (macOS; `scripts/unix/start.sh` on
+  Linux). When the computer has no Node.js 18+, the current Node.js LTS is downloaded from nodejs.org into
+  `runtime/node` inside the copilot folder (checked against the official SHA-256 list; nothing installed in the
+  system). Windows also gets a "Zibo Copilot" desktop shortcut, made once.
+* Settings in the app (Status, Settings; only on the PC running the copilot): SimBrief Pilot ID, X-Plane folder and
+  phone access, saved in `config.json` keeping every other setting. They open by themselves on the first start. With
+  the start scripts the copilot restarts to apply them; with `npm start`, restart it. With phone access on, the
+  pairing link is shown there too (on Windows the server window is hidden).
+* X-Plane folder auto-detect reads X-Plane's own list of install folders (`x-plane_install_12.txt`, then `_11`), so
+  X-Plane installed anywhere (another drive, Steam) is found; a folder counts when it has `Resources` or `Output`.
+* Messages that said "set xplane.dir in config.json" now point to Settings. `ZC_CONFIG_FILE` picks another settings
+  file (tests).
+
 ## Unreleased: review follow-ups for phases 5 to 8 (14/12/2026)
 
 * EFB: a saved SimBrief plan older than 24 h is not reloaded; visibility given as text ("1 1/2", "1/2", "M1/4") is

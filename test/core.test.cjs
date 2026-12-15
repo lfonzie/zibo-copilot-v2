@@ -69,8 +69,8 @@ test("voice backend per platform", () => {
 
 test("no personal data or machine-specific paths in the code", () => {
   const root = path.join(__dirname, "..");
-  const dir = (d) => fs.readdirSync(path.join(root, d)).filter((f) => /\.(cjs|ps1|lua|cmd|html)$/.test(f)).map((f) => `${d}/${f}`);
-  const files = ["src", "src/lib", "public", "tools", "tools/xp11-navdata", "scripts/windows", "aircraft/xlua/copilot_cdu"].flatMap(dir)
+  const dir = (d) => fs.readdirSync(path.join(root, d)).filter((f) => /\.(cjs|ps1|lua|cmd|command|sh|html)$/.test(f)).map((f) => d === "." ? f : `${d}/${f}`);
+  const files = [".", "src", "src/lib", "public", "tools", "tools/xp11-navdata", "scripts/windows", "scripts/unix", "aircraft/xlua/copilot_cdu"].flatMap(dir)
     .filter((f) => f !== "src/config.cjs"); // config.cjs lists the usual install folders for auto-detect on purpose
   for (const f of files) {
     const s = fs.readFileSync(path.join(root, f), "utf8");

@@ -1,0 +1,5 @@
+# Windows batch files keep CRLF line endings as stored (cmd.exe misreads some LF-only files)
+*.cmd -text
+# shell scripts keep LF, also when checked out on Windows
+*.sh text eol=lf
+*.command text eol=lf

@@ -6,7 +6,8 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { loadConfig, findZiboDir } = require("./config.cjs");
+const { loadConfig, findZiboDir, findXPlaneDirs, looksLikeXPlane, ROOT } = require("./config.cjs");
+const SETTINGS = require("./lib/settings.cjs");
 const compat = require("./compat.cjs");
 const { createVoice } = require("./voice.cjs");
 const { parseAltimeter, altimeterReadback } = require("./lib/altimetro.cjs");
@@ -26,7 +27,12 @@ const { buildChecklists, runChecklist: runChecklistItems, RESPONSE: CK_RESPONSE,
 const { next: nextPhase, LABEL: PHASE_LABEL, SUGGEST: PHASE_SUGGEST } = require("./lib/fases.cjs");
 const acesso = require("./lib/acesso.cjs");
 
-const CFG = loadConfig();
+// ZC_CONFIG_FILE: another settings file (tests); the default is config.json next to package.json
+const CONFIG_FILE = process.env.ZC_CONFIG_FILE || path.join(ROOT, "config.json");
+const CFG = loadConfig({ file: CONFIG_FILE });
+// The start scripts (Start-Windows.cmd, Start-Mac.command) start the server again when it exits: Settings can then
+// apply a change by restarting. Run with "npm start", the pilot restarts it.
+const SUPERVISED = process.env.ZC_SUPERVISED === "1";
 const PORT = CFG.httpPort;
 const XP = { host: CFG.xplane.host, port: CFG.xplane.port };
 const XP_DIR = CFG.xplane.dir;
@@ -39,7 +45,7 @@ const logbook = new Logbook(process.env.ZC_LOGBOOK_DIR === ":memory:" ? null : p
 const AP = require("./lib/aeroportos.cjs");
 let aptIndex = null;
 setTimeout(() => {
-  if (!XP_DIR) { log("info", "Airport maps off: set xplane.dir in config.json"); return; }
+  if (!XP_DIR) { log("info", "Airport maps off: choose the X-Plane folder in Settings"); return; }
   AP.loadIndexAsync(XP_DIR, path.join(CFG.cacheDir, "apt-index.json")).then((idx) => { aptIndex = idx; }, (e) => console.warn("Airport index:", e.message));
 }, 2000);
 let profile = { datarefs: {}, commands: {} }; let simMajor = null;
@@ -765,8 +771,8 @@ const ROUTE_FILE = process.env.ZC_ROUTE_FILE || path.join(CFG.cacheDir, "route.j
 // a plan saved more than 24 h ago belongs to another flight: it is not reloaded (it would drive phases and the debrief)
 let route = (() => { try { if (Date.now() - fs.statSync(ROUTE_FILE).mtimeMs > 24 * 3600000) return null; return JSON.parse(fs.readFileSync(ROUTE_FILE, "utf8")); } catch { return null; } })();
 async function fetchSimbrief() {
-  if (!PILOT_ID) throw new Error("No SimBrief Pilot ID: set simbrief.pilotId in config.json");
-  if (!XP_DIR) throw new Error("X-Plane folder not found: set xplane.dir in config.json");
+  if (!PILOT_ID) throw new Error("No SimBrief Pilot ID: add it in Settings (Status panel)");
+  if (!XP_DIR) throw new Error("X-Plane folder not found: choose it in Settings (Status panel)");
   const j = await (await fetch(`https://www.simbrief.com/api/xml.fetcher.php?userid=${PILOT_ID}&json=1`)).json();
   if (j.fetch?.status !== "Success") throw new Error(j.fetch?.status || "SimBrief error");
   const orig = j.origin.icao_code, dest = j.destination.icao_code, name = orig + dest;
@@ -826,11 +832,11 @@ function health() {
     { id: "sim", label: "X-Plane data", ok: fresh(), text: fresh() ? `${sim.kind === "xp12" ? "web API" : "UDP"}, ${compat.describeVersion(state.simVersion)}, ${Math.round(state.framePeriod ? 1 / state.framePeriod : 0)} fps` : age == null ? "no data yet: is X-Plane running?" : `no data for ${Math.round(age / 1000)} s` },
     // over UDP a missing dataref reads 0, so the Zibo counts as loaded while its MCP altitude reads non-zero (to verify at cold and dark)
     { id: "zibo", label: "Zibo loaded", ok: zibo, text: zibo ? `Zibo datarefs answering${ZIBO_DIR ? ` (${path.basename(ZIBO_DIR)})` : ""}` : "no Zibo datarefs (another aircraft, or still loading)" },
-    { id: "helper", label: "Copilot xlua helper", ok: helper === "installed", text: { installed: "installed in the Zibo", missing: "missing (a Zibo update removes it): CDU and joystick PTT need it", outdated: "older version in the Zibo", nozibo: "Zibo folder not found: set xplane.dir (or xplane.ziboDir)" }[helper], fix: ["missing", "outdated"].includes(helper) ? "helper" : null },
+    { id: "helper", label: "Copilot xlua helper", ok: helper === "installed", text: { installed: "installed in the Zibo", missing: "missing (a Zibo update removes it): CDU and joystick PTT need it", outdated: "older version in the Zibo", nozibo: "Zibo folder not found: check the X-Plane folder in Settings" }[helper], fix: ["missing", "outdated"].includes(helper) ? "helper" : null },
     // the PC listener exists only on Windows: elsewhere it is shown but does not count against the status
     { id: "voice", label: "PC voice listener", ok: Date.now() - voiceListenerSeen < 5000, optional: process.platform !== "win32",
       text: Date.now() - voiceListenerSeen < 5000 ? "listening" : process.platform === "win32" ? "not running (scripts/windows/start.cmd or voice-ptt.ps1)" : "Windows only; use the push-to-talk button in the app" },
-    { id: "airports", label: "Airport maps", ok: airports > 0, text: aptIndex ? (airports ? `${airports} airports indexed` : "no airports found: check xplane.dir") : XP_DIR ? "building the index" : "off: set xplane.dir" },
+    { id: "airports", label: "Airport maps", ok: airports > 0, text: aptIndex ? (airports ? `${airports} airports indexed` : "no airports found: check the X-Plane folder in Settings") : XP_DIR ? "building the index" : "off: choose the X-Plane folder in Settings" },
     { id: "plan", label: "SimBrief plan", ok: !!route, text: route ? `${route.orig}-${route.dest}` : "none loaded" },
   ];
   return { ok: items.every((x) => x.ok || x.optional), uptimeMin: Math.round((Date.now() - STARTED) / 60000), adapter: sim.kind, items, airac: AIRAC,
@@ -916,8 +922,23 @@ http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/helper/install" && req.method === "POST") {
       if (!acesso.isLoopback(req.socket.remoteAddress)) return json(res, 403, { ok: false, text: "Only from this PC" });
-      if (!ZIBO_DIR) return json(res, 404, { ok: false, text: "Zibo folder not found: set xplane.dir (or xplane.ziboDir) in config.json" });
+      if (!ZIBO_DIR) return json(res, 404, { ok: false, text: "Zibo folder not found: check the X-Plane folder in Settings (Status panel)" });
       try { const st = installHelper(); return json(res, 200, { ok: st === "installed", text: st === "installed" ? "Helper installed. Reload the aircraft in X-Plane to load it." : st }); } catch (e) { return json(res, 500, { ok: false, text: e.message }); }
+    }
+    // Settings (SimBrief Pilot ID, X-Plane folder, phone access), only from this PC: they are saved in config.json
+    if (url.pathname === "/api/settings") {
+      if (!acesso.isLoopback(req.socket.remoteAddress)) return json(res, 403, { ok: false, text: "Settings only from the PC running the copilot" });
+      if (req.method === "GET") return json(res, 200, { ...SETTINGS.current(CFG, SETTINGS.readUser(CONFIG_FILE)), detected: XP_DIR, found: findXPlaneDirs(),
+        firstRun: !fs.existsSync(CONFIG_FILE), supervised: SUPERVISED });
+      if (req.method === "POST") {
+        const v = SETTINGS.validate(await body(req), (d) => looksLikeXPlane(d));
+        if (!v.ok) return json(res, 400, v);
+        SETTINGS.save(CONFIG_FILE, v.value);
+        log("info", "Settings saved in config.json");
+        if (!SUPERVISED) return json(res, 200, { ok: true, restart: false, text: "Saved. Close the copilot window and start it again to apply." });
+        json(res, 200, { ok: true, restart: true, text: "Saved. The copilot is restarting..." });
+        setTimeout(() => process.exit(0), 500); return;
+      }
     }
     // for the PC voice listener: is the copilot talking (ignore what the microphone hears) and is the joystick PTT held
     if (url.pathname === "/api/voice-state") voiceListenerSeen = Date.now();
@@ -957,6 +978,6 @@ http.createServer(async (req, res) => {
   } catch (e) { json(res, 500, { ok: false, text: e.message }); }
 }).listen(PORT, CFG.bindAddress, () => {
   console.log(`Zibo Copilot on http://localhost:${PORT}  (listening on ${CFG.bindAddress})`);
-  console.log(`X-Plane ${sim.kind === "xp11" ? `UDP ${XP.host}:${XP.port}` : `web API ${XP.host}:${CFG.xplane.webApiPort}`} | X-Plane folder: ${XP_DIR || "not found (set xplane.dir)"} | voice: ${voice.backend}`);
+  console.log(`X-Plane ${sim.kind === "xp11" ? `UDP ${XP.host}:${XP.port}` : `web API ${XP.host}:${CFG.xplane.webApiPort}`} | X-Plane folder: ${XP_DIR || "not found (choose it in the app: Status, Settings)"} | voice: ${voice.backend}`);
   if (CFG.bindAddress !== "127.0.0.1") console.log(`Phone (same Wi-Fi, open once to pair): ${lanUrls().join("  ") || "no network"}`);
 });
