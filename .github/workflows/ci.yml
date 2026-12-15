@@ -1,8 +1,11 @@
 name: CI
+
+# Gatilhos automáticos desligados em 15/12/2026: a conta do GitHub está sem orçamento
+# de Actions, então todo push/PR falhava sem rodar e gerava e-mail de erro.
+# Para rodar, use 'Run workflow' (manual). Para religar, restaure os gatilhos antigos.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+
 jobs:
   test:
     strategy:
