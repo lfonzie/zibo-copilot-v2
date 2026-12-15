@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased: update from the app (15/12/2026)
+
+* Settings > Check for updates / Update now (only on the PC, only when the pilot presses it): downloads the newest
+  commit of the GitHub repository in `package.json` as GitHub's tar.gz, checks it is the copilot, writes every file
+  next to its target first and then renames them into place (a failure part-way changes nothing). `config.json`,
+  `access-code.txt`, `flights/`, `cache/` and `runtime/` are never touched; a git clone is refused (use git pull). The
+  installed version is kept in `runtime/version.json` ("unknown" for a copy unzipped by hand). With the start scripts
+  the copilot restarts by itself. Files removed upstream stay until a fresh download.
+
 ## Unreleased: easy install (15/12/2026)
 
 * One double-click to start: `Start-Windows.cmd` (Windows) and `Start-Mac.command` (macOS; `scripts/unix/start.sh` on

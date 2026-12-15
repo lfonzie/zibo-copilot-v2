@@ -385,6 +385,9 @@
     <label class="chk"><input type="checkbox" id="setPhone"> Use the app on a phone or tablet (same Wi-Fi)</label>
     <small>Windows may ask to allow the copilot on the network. Then open the pairing link below once on each phone or tablet.</small>
     <small id="setPair" style="word-break:break-all;user-select:all"></small>
+    <label>Copilot version</label>
+    <small id="updInfo">Check GitHub for a newer copilot. Your settings, flights and logbook are kept.</small>
+    <div class="row" style="margin-top:6px"><button class="q" type="button" id="updCheck">Check for updates</button><button class="q" type="button" id="updApply" hidden>Update now</button></div>
     <div class="msg" id="setMsg" role="status"></div>
     <div class="row"><button class="q" type="submit" id="setSave">Save</button><button class="q" type="button" id="setCancel">Cancel</button></div>
   </form>
@@ -542,6 +545,12 @@ async function drawHealth() {
 // (no config.json yet) opens them once; empty X-Plane folder = auto-detect.
 const onPc = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
 document.querySelectorAll('.only-pc').forEach(e => { if (!onPc) e.remove(); });
+// after a restart (settings saved, update installed): wait for the copilot to come back, then reload the app
+async function waitRestart() {
+  await new Promise(ok => setTimeout(ok, 1500));
+  for (let i = 0; i < 40; i++) { if (await fetch('/api/health').then(x => x.ok).catch(() => false)) return location.reload(); await new Promise(ok => setTimeout(ok, 500)); }
+  $('setMsg').textContent = 'The copilot did not come back: start it again from its shortcut.';
+}
 async function openSettings() {
   const s = await fetch('/api/settings').then(r => r.ok ? r.json() : null).catch(() => null); if (!s) return;
   $('setPilot').value = s.pilotId; $('setXp').value = s.xplaneDir; $('setPhone').checked = s.phoneAccess; $('setMsg').textContent = '';
@@ -549,7 +558,7 @@ async function openSettings() {
   $('setXpHint').textContent = s.detected ? `In use: ${s.detected}` : 'No X-Plane found automatically: type its folder (the one with Resources inside).';
   const p = s.phoneAccess ? await fetch('/api/pairing').then(r => r.ok ? r.json() : null).catch(() => null) : null;
   $('setPair').textContent = s.phoneAccess ? (p?.urls?.length ? 'Pairing link: ' + p.urls.join('  ') : 'No Wi-Fi network found on this PC.') : '';
-  $('setSave').disabled = false; $('settings').showModal();
+  $('setSave').disabled = false; $('updApply').hidden = true; $('updApply').disabled = $('updCheck').disabled = false; $('settings').showModal();
 }
 if (onPc) {
   $('openSettings').onclick = openSettings;
@@ -559,11 +568,28 @@ if (onPc) {
     const r = await post('/api/settings', { pilotId: $('setPilot').value, xplaneDir: $('setXp').value, phoneAccess: $('setPhone').checked }).catch(() => ({ text: 'No answer from the copilot' }));
     $('setMsg').textContent = r.text || ''; $('setSave').disabled = false;
     if (!r.ok || !r.restart) return;
-    // wait for the copilot to come back, then reload the app with the new settings
-    $('setSave').disabled = true;
-    await new Promise(ok => setTimeout(ok, 1500));
-    for (let i = 0; i < 40; i++) { if (await fetch('/api/health').then(x => x.ok).catch(() => false)) return location.reload(); await new Promise(ok => setTimeout(ok, 500)); }
-    $('setMsg').textContent = 'The copilot did not come back: start it again from its shortcut.';
+    $('setSave').disabled = true; await waitRestart();
+  };
+  // update: check, then the pilot presses "Update now"
+  let latest = null;
+  const day = (d) => d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  $('updCheck').onclick = async () => {
+    $('updCheck').disabled = true; $('updApply').hidden = true; $('updInfo').textContent = 'Checking...';
+    const u = await fetch('/api/update/check').then(r => r.json()).catch(() => ({ ok: false, text: 'No answer from the copilot' }));
+    $('updCheck').disabled = false;
+    const cur = u.current?.sha ? `Installed: ${day(u.current.date) || u.current.sha.slice(0, 7)}.` : 'Installed: unknown (unzipped by hand).';
+    if (!u.ok) { $('updInfo').textContent = `${cur} ${u.text}`; return; }
+    latest = u.latest;
+    $('updInfo').textContent = u.available ? `${cur} Newest: ${day(latest.date)}, "${latest.title}".` : `${cur} This is the newest copilot.`;
+    $('updApply').hidden = !u.available;
+  };
+  $('updApply').onclick = async () => {
+    if (!latest) return;
+    $('updApply').disabled = $('updCheck').disabled = $('setSave').disabled = true; $('setMsg').textContent = 'Downloading and installing...';
+    const r = await post('/api/update/apply', latest).catch(() => ({ text: 'No answer from the copilot' }));
+    $('setMsg').textContent = r.text || '';
+    if (r.ok && r.restart) return waitRestart();
+    $('updApply').disabled = $('updCheck').disabled = $('setSave').disabled = false;
   };
   fetch('/api/settings').then(r => r.ok ? r.json() : null).then(s => { if (s?.firstRun && !localStorage.getItem('settingsSeen')) { localStorage.setItem('settingsSeen', '1'); openSettings(); } }).catch(() => {});
 }
