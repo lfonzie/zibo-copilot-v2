@@ -156,10 +156,56 @@ class Logbook {
     const v = vref || Number(events.filter((e) => e.kind === "vref").pop()?.text) || 0;
     return { flight: { ...r.flight, report: undefined }, samples, events, analysis: analyze({ samples, events, vref: v, flight: r.flight }) };
   }
+  // every flight record, for the totals and the CSV export
+  all() { return this.ids().sort((a, b) => a - b).map((id) => this.readFlight(id)).filter(Boolean); }
   list(limit = 50) {
     return this.ids().sort((a, b) => b - a).slice(0, limit).map((id) => this.readFlight(id)).filter(Boolean)
       .map(({ id, started, ended, orig, dest, block_out, block_in, report }) => ({ id, started, ended, orig, dest, block_out, block_in, grade: report?.grade?.overall ?? null }));
   }
 }
 
-module.exports = { Logbook, analyze, grade, stableAt, EXPECTED_CHECKLISTS };
+// ---------- totals and export ----------
+// Only finished flights (block in) count. monthOf turns a time into "YYYY-MM" (local time of this PC by default).
+const localMonth = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+const done = (f) => f && f.block_out != null && f.block_in != null && f.block_in >= f.block_out;
+const minutes = (a, b) => (a != null && b != null && b >= a ? Math.round((b - a) / 60000) : null);
+
+function totals(flights, monthOf = localMonth) {
+  const empty = () => ({ flights: 0, blockMin: 0, airMin: 0, landings: 0, grades: [], fpm: [] });
+  const by = new Map(), all = empty();
+  for (const f of flights.filter(done)) {
+    const m = monthOf(f.block_out);
+    if (!by.has(m)) by.set(m, empty());
+    for (const t of [by.get(m), all]) {
+      t.flights++; t.blockMin += minutes(f.block_out, f.block_in);
+      t.airMin += minutes(f.takeoff, f.landing) ?? 0;
+      if (f.landing != null) t.landings++;
+      if (f.report?.grade?.overall != null) t.grades.push(f.report.grade.overall);
+      if (f.report?.touchdown?.fpm != null) t.fpm.push(f.report.touchdown.fpm);
+    }
+  }
+  const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null);
+  // fpm is negative when sinking: the softest landing is the one nearest zero
+  const out = ({ grades, fpm, ...t }) => ({ ...t, avgGrade: avg(grades), avgFpm: avg(fpm), softestFpm: fpm.length ? fpm.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a)) : null });
+  return { months: [...by.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([month, t]) => ({ month, ...out(t) })), total: out(all) };
+}
+
+// One line per finished flight, oldest first; times in UTC (Zulu), as in a pilot logbook
+const iso = (t) => (t == null ? "" : new Date(t).toISOString().slice(0, 16).replace("T", " "));
+const hmm = (m) => (m == null ? "" : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`);
+// numbers as they are; text is quoted when needed, and text that a spreadsheet would run as a formula gets a "'"
+const cell = (v) => {
+  if (typeof v === "number") return String(v);
+  let x = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`;
+  return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x;
+};
+function csv(flights) {
+  const head = ["Flight", "From", "To", "Block out (UTC)", "Takeoff (UTC)", "Landing (UTC)", "Block in (UTC)", "Block time", "Air time", "Fuel used (kg)", "Touchdown (fpm)", "Touchdown (G)", "Grade"];
+  const rows = flights.filter(done).sort((a, b) => a.block_out - b.block_out).map((f) => [f.id, f.orig, f.dest, iso(f.block_out), iso(f.takeoff), iso(f.landing), iso(f.block_in),
+    hmm(minutes(f.block_out, f.block_in)), hmm(minutes(f.takeoff, f.landing)), f.fuel_out != null && f.fuel_in != null ? Math.round(f.fuel_out - f.fuel_in) : "",
+    f.report?.touchdown?.fpm ?? "", f.report?.touchdown?.g ?? "", f.report?.grade?.overall ?? ""]);
+  return [head, ...rows].map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
+}
+
+module.exports = { Logbook, analyze, grade, stableAt, EXPECTED_CHECKLISTS, totals, csv };

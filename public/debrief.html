@@ -57,7 +57,7 @@
 </head>
 <body>
 <div class="wrap">
-  <nav aria-label="Flights"><h1>Logbook · <a href="/">back to the copilot</a></h1><div id="list"></div></nav>
+  <nav aria-label="Flights"><h1>Logbook · <a href="/">back to the copilot</a></h1><button id="totalsBtn"><span>Totals by month</span></button><a href="/api/logbook.csv" download style="display:block;margin:0 16px 8px;font-size:12px;flex:none;white-space:nowrap;align-self:center">Export CSV (spreadsheet)</a><div id="list"></div></nav>
   <main id="main"><div class="empty">No flights yet. A flight is logged from pushback or taxi to shutdown.</div></main>
 </div>
 <script>
@@ -71,10 +71,26 @@ const cls = (v) => v == null ? '' : v >= 85 ? 'ok' : v >= 65 ? 'warn' : 'bad';
 const color = (v) => v >= 85 ? 'var(--green)' : v >= 65 ? 'var(--amber)' : 'var(--red)';
 const NAMES = { procedures: 'Procedures', approach: 'Approach stability', speed: 'Speed control', configuration: 'Configuration', touchdown: 'Touchdown' };
 
+// Totals by month (finished flights only): hours, landings, average grade and touchdown
+async function showTotals() {
+  document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x.id === 'totalsBtn'));
+  const t = await fetch('/api/logbook/totals').then((r) => r.json());
+  const month = (m) => new Date(m + '-15T12:00:00').toLocaleDateString([], { month: 'long', year: 'numeric' });
+  const row = (label, x) => `<tr><td>${esc(label)}</td><td class="n">${x.flights}</td><td class="n">${mins(x.blockMin)}</td><td class="n">${mins(x.airMin)}</td><td class="n">${x.landings}</td><td class="n ${cls(x.avgGrade)}">${x.avgGrade ?? '--'}</td><td class="n">${x.avgFpm ?? '--'}</td><td class="n">${x.softestFpm ?? '--'}</td></tr>`;
+  $('main').innerHTML = t.total.flights ? `<div class="head"><div class="route">Totals</div><div class="when">${t.total.flights} flights, ${mins(t.total.blockMin)} block time</div></div>
+    <h2>By month</h2><table><tr><th style="width:auto">Month</th><th>Flights</th><th>Block</th><th>Air</th><th>Landings</th><th>Average grade</th><th>Average touchdown (fpm)</th><th>Softest (fpm)</th></tr>
+    ${t.months.map((m) => row(month(m.month), m)).join('')}${row('All', t.total)}</table>
+    <p class="note">Finished flights only (block out to block in). <a href="/api/logbook.csv" download>Export CSV</a> for a spreadsheet or another logbook; times there are UTC.</p>`
+    : '<div class="empty">No finished flights yet. A flight counts from pushback or taxi to shutdown.</div>';
+  history.replaceState(null, '', '#totals');
+}
+$('totalsBtn').onclick = showTotals;
+
 async function loadList(select) {
   const flights = await fetch('/api/flights').then((r) => r.json());
   $('list').innerHTML = flights.map((f) => `<button data-id="${f.id}"><span>${esc(f.orig || '----')} → ${esc(f.dest || '----')}</span><b class="${cls(f.grade)}">${f.grade ?? (f.ended ? '--' : 'live')}</b><small>${fmtD(f.started)} ${fmtT(f.block_out || f.started)}</small></button>`).join('');
   $('list').querySelectorAll('button').forEach((b) => b.onclick = () => show(Number(b.dataset.id)));
+  if (!select && location.hash === '#totals') return showTotals();
   const id = select || Number(location.hash.slice(1)) || flights[0]?.id;
   if (id) show(id);
 }
@@ -117,7 +133,7 @@ function approachSvg(samples, vref) {
 
 async function show(id) {
   location.hash = id;
-  document.querySelectorAll('#list button').forEach((b) => b.classList.toggle('on', Number(b.dataset.id) === id));
+  document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', Number(b.dataset.id) === id));
   const r = await fetch('/api/flights/' + id).then((x) => x.json()); const f = r.flight, a = r.analysis, g = a.grade;
   const vref = Number(r.events.filter((e) => e.kind === 'vref').pop()?.text) || a.speed?.vref || 0;
   const yesno = (v) => v == null ? '<span class="note">no data</span>' : v ? '<span class="ok">Yes</span>' : '<span class="bad">No</span>';
