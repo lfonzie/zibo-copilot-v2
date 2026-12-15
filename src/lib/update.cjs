@@ -92,7 +92,14 @@ function apply(root, files, { platform = process.platform } = {}) {
     for (const [tmp] of staged) { try { fs.unlinkSync(tmp); } catch {} }
     throw e;
   }
-  for (const [tmp, dst] of staged) fs.renameSync(tmp, dst);
+  // a file held for a moment (antivirus on Windows) gets a few tries; the others go on, and the pilot is told to retry
+  const failed = [];
+  for (const [tmp, dst] of staged) {
+    let ok = false;
+    for (let i = 0; i < 5 && !ok; i++) { try { fs.renameSync(tmp, dst); ok = true; } catch { const t = Date.now() + 200; while (Date.now() < t); } }
+    if (!ok) { failed.push(path.relative(root, dst)); try { fs.unlinkSync(tmp); } catch {} }
+  }
+  if (failed.length) throw new Error(`${failed.length} file(s) could not be replaced (${failed.slice(0, 3).join(", ")}): press Update now again`);
   return staged.length;
 }
 
