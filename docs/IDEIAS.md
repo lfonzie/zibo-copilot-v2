@@ -16,6 +16,6 @@ already does and what could come next.
 1. Cabin announcements with the second voice (David), triggered by the flight phase. Small, and the owner sees the
    effect at once.
 2. Editable checklists (JSON). Small; useful if the owner wants their own SOP.
-3. Monthly statistics in the logbook. Small.
+3. Monthly statistics in the logbook. Done (15/12/2026): totals by month and CSV export on the logbook page.
 4. Landing distance check. Medium; needs a sourced performance model, and will not be done with invented numbers.
 5. Terrain profile. Medium; needs a download (elevation tiles), so it needs the owner's OK.

@@ -84,3 +84,28 @@ test("a corrupt flight file does not break the list; a leftover samples file is 
     assert.strictEqual(lb.report(8).samples.length, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("logbook totals by month and CSV export", () => {
+  const { totals, csv } = require("../src/lib/debrief.cjs");
+  const H = 3600000, t0 = Date.UTC(2026, 10, 30, 22, 0); // 30 Nov 2026 22:00 UTC
+  const flights = [
+    { id: 1, orig: "SBGR", dest: "SBRJ", block_out: t0, takeoff: t0 + 0.25 * H, landing: t0 + 1.25 * H, block_in: t0 + 1.5 * H, fuel_out: 9000, fuel_in: 6500,
+      report: { grade: { overall: 90 }, touchdown: { fpm: -180, g: 1.2 } } },
+    { id: 2, orig: "SBRJ", dest: "=cmd", block_out: t0 + 24 * H, takeoff: t0 + 24.2 * H, landing: t0 + 25 * H, block_in: t0 + 25.2 * H,
+      report: { grade: { overall: 70 }, touchdown: { fpm: -420, g: 1.5 } } },
+    { id: 3, orig: "SBGR", dest: "SBKP", block_out: t0 + 48 * H, block_in: null }, // still flying: not counted
+    { id: 4, orig: "SBKP", dest: "SBGR", block_out: t0 + 50 * H, block_in: t0 + 50.5 * H, report: null }, // returned to the gate
+  ];
+  const utcMonth = (t) => new Date(t).toISOString().slice(0, 7);
+  const r = totals(flights, utcMonth);
+  assert.deepStrictEqual(r.months.map((m) => [m.month, m.flights, m.blockMin, m.airMin, m.landings, m.avgGrade, m.avgFpm, m.softestFpm]),
+    [["2026-12", 2, 102, 48, 1, 70, -420, -420], ["2026-11", 1, 90, 60, 1, 90, -180, -180]]);
+  assert.deepStrictEqual([r.total.flights, r.total.blockMin, r.total.landings, r.total.avgGrade, r.total.avgFpm, r.total.softestFpm], [3, 192, 2, 80, -300, -180]);
+  assert.deepStrictEqual(totals([]).total, { flights: 0, blockMin: 0, airMin: 0, landings: 0, avgGrade: null, avgFpm: null, softestFpm: null });
+
+  const lines = csv(flights).trimEnd().split("\r\n");
+  assert.equal(lines.length, 4, "header and the three finished flights");
+  assert.equal(lines[1], "1,SBGR,SBRJ,2026-11-30 22:00,2026-11-30 22:15,2026-11-30 23:15,2026-11-30 23:30,1:30,1:00,2500,-180,1.2,90");
+  assert.match(lines[2], /^2,SBRJ,'=cmd,/, "text a spreadsheet would run as a formula is neutralized");
+  assert.match(lines[3], /^4,SBKP,SBGR,.*,0:30,,,,,$/);
+});

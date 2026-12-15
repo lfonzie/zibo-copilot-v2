@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased: logbook totals and CSV export (15/12/2026)
+
+* Logbook page: "Totals by month" (flights, block and air time, landings, average grade, average and softest
+  touchdown) for finished flights, and "Export CSV" (one line per flight, times in UTC, opens in Excel or another
+  logbook; text that a spreadsheet would run as a formula is neutralized). `/api/logbook/totals`, `/api/logbook.csv`.
+
 ## Unreleased: update from the app (15/12/2026)
 
 * Settings > Check for updates / Update now (only on the PC, only when the pilot presses it): downloads the newest

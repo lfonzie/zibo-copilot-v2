@@ -16,7 +16,7 @@ const { fma } = require("./lib/fma.cjs");
 const { gearState, flapsActual, createSeen } = require("./lib/configuracao.cjs");
 const { createQueue } = require("./lib/fila.cjs");
 const { needsConfirm, CONFIRM, NEGATIVE } = require("./lib/fala.cjs");
-const { Logbook } = require("./lib/debrief.cjs");
+const { Logbook, totals, csv } = require("./lib/debrief.cjs");
 const EFB = require("./lib/efb.cjs");
 const TAXI = require("./lib/taxi.cjs");
 let taxiRoute = null; // the last taxi clearance drawn on the map
@@ -1013,6 +1013,8 @@ http.createServer(async (req, res) => {
       const from = Math.max(0, Number(url.searchParams.get("from") || 0) - trackBase);
       return json(res, 200, { id: trackId, base: trackBase, points: track.slice(from) });
     }
+    if (url.pathname === "/api/logbook/totals") return json(res, 200, totals(logbook.all()));
+    if (url.pathname === "/api/logbook.csv") { res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="zibo-copilot-logbook.csv"' }); return res.end("\ufeff" + csv(logbook.all())); }
     if (url.pathname === "/api/flights") return json(res, 200, logbook.list(Number(url.searchParams.get("limit")) || 50));
     const fm = url.pathname.match(/^\/api\/flights\/(\d+)$/);
     if (fm) { const rep = logbook.report(Number(fm[1])); return rep ? json(res, 200, rep) : json(res, 404, { ok: false }); }
