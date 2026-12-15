@@ -28,6 +28,14 @@
   .health div { display:grid; grid-template-columns:12px 1fr; gap:6px; font-size:12px; padding:2px 0; }
   .health i { width:8px; height:8px; border-radius:50%; margin-top:5px; background:var(--green); } .health i.no { background:var(--amber); }
   .health small { display:block; color:var(--dim); } .health button { margin-top:3px; font-size:11px; padding:3px 8px; }
+  /* Settings (PC only): SimBrief Pilot ID, X-Plane folder, phone access; saved in config.json */
+  dialog.set { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:16px 18px; width:min(520px,92vw); }
+  dialog.set::backdrop { background:rgba(0,0,0,.55); }
+  dialog.set h2 { margin:0 0 10px; font-size:17px; } dialog.set label { display:block; margin:10px 0 3px; font-size:13px; }
+  dialog.set input[type=text] { width:100%; box-sizing:border-box; padding:7px 8px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:5px; font:14px var(--ui); }
+  dialog.set small { display:block; color:var(--dim); font-size:12px; margin-top:3px; } dialog.set .row { margin-top:14px; }
+  dialog.set label.chk { display:flex; gap:8px; align-items:center; margin-top:14px; } dialog.set label.chk input { width:18px; height:18px; margin:0; }
+  dialog.set .msg { min-height:18px; margin-top:8px; font-size:13px; color:var(--amber); }
   /* EFB: plain key/value tiles; flight category colours follow the usual chart convention */
   .efb { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:6px; }
   .efb > div { background:var(--panel); border:1px solid var(--line); padding:8px 10px; } .efb span { display:block; font-size:11px; color:var(--dim); } .efb b { font:700 16px var(--num); }
@@ -359,11 +367,28 @@
         <h2>Quick actions</h2>
         <div class="row" id="quick"></div>
       </div>
-      <div><h2>Status</h2><div id="health" class="health"></div></div>
+      <div><h2>Status</h2><div id="health" class="health"></div><button class="q only-pc" id="openSettings" style="margin-top:6px;flex:none">Settings</button></div>
       <div><h2>Copilot log</h2><div id="log" class="log"></div></div>
     </div>
   </div>
 </div>
+<dialog class="set" id="settings" aria-labelledby="setTitle">
+  <form method="dialog" id="setForm">
+    <h2 id="setTitle">Settings</h2>
+    <label for="setPilot">SimBrief Pilot ID</label>
+    <input type="text" id="setPilot" inputmode="numeric" autocomplete="off" placeholder="optional">
+    <small>On simbrief.com: Account, Pilot ID (a number). Needed only to load your flight plan.</small>
+    <label for="setXp">X-Plane folder</label>
+    <input type="text" id="setXp" list="setXpList" autocomplete="off" placeholder="empty = find it automatically">
+    <datalist id="setXpList"></datalist>
+    <small id="setXpHint"></small>
+    <label class="chk"><input type="checkbox" id="setPhone"> Use the app on a phone or tablet (same Wi-Fi)</label>
+    <small>Windows may ask to allow the copilot on the network. Then open the pairing link below once on each phone or tablet.</small>
+    <small id="setPair" style="word-break:break-all;user-select:all"></small>
+    <div class="msg" id="setMsg" role="status"></div>
+    <div class="row"><button class="q" type="submit" id="setSave">Save</button><button class="q" type="button" id="setCancel">Cancel</button></div>
+  </form>
+</dialog>
 <script>
 const $ = (id) => document.getElementById(id);
 const post = (url, data) => fetch(url, { method: 'POST', body: JSON.stringify(data || {}) }).then(r => r.json());
@@ -512,6 +537,35 @@ async function drawHealth() {
   $('health').innerHTML = h.items.map(x => `<div><i class="${x.ok ? '' : 'no'}"></i><span>${esc(x.label)}<small>${esc(x.text)}</small>${x.fix === 'helper' && location.hostname.match(/^(localhost|127\.0\.0\.1)$/) ? '<button class="q" data-fix="helper">Install the helper in the Zibo</button>' : ''}</span></div>`).join('');
   if (healthMsg) $('health').insertAdjacentHTML('beforeend', `<div><span><small>${esc(healthMsg)}</small></span></div>`);
   $('health').querySelectorAll('[data-fix]').forEach(b => b.onclick = async () => { b.disabled = true; const r = await post('/api/helper/install', {}).catch(() => ({ text: 'No answer' })); healthMsg = r.text || 'Done'; drawHealth(); });
+}
+// Settings, only on the PC running the copilot (the server refuses them from other devices). The first start
+// (no config.json yet) opens them once; empty X-Plane folder = auto-detect.
+const onPc = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+document.querySelectorAll('.only-pc').forEach(e => { if (!onPc) e.remove(); });
+async function openSettings() {
+  const s = await fetch('/api/settings').then(r => r.ok ? r.json() : null).catch(() => null); if (!s) return;
+  $('setPilot').value = s.pilotId; $('setXp').value = s.xplaneDir; $('setPhone').checked = s.phoneAccess; $('setMsg').textContent = '';
+  $('setXpList').innerHTML = s.found.map(d => `<option value="${esc(d)}">`).join('');
+  $('setXpHint').textContent = s.detected ? `In use: ${s.detected}` : 'No X-Plane found automatically: type its folder (the one with Resources inside).';
+  const p = s.phoneAccess ? await fetch('/api/pairing').then(r => r.ok ? r.json() : null).catch(() => null) : null;
+  $('setPair').textContent = s.phoneAccess ? (p?.urls?.length ? 'Pairing link: ' + p.urls.join('  ') : 'No Wi-Fi network found on this PC.') : '';
+  $('setSave').disabled = false; $('settings').showModal();
+}
+if (onPc) {
+  $('openSettings').onclick = openSettings;
+  $('setCancel').onclick = () => $('settings').close();
+  $('setForm').onsubmit = async (e) => {
+    e.preventDefault(); $('setSave').disabled = true; $('setMsg').textContent = 'Saving...';
+    const r = await post('/api/settings', { pilotId: $('setPilot').value, xplaneDir: $('setXp').value, phoneAccess: $('setPhone').checked }).catch(() => ({ text: 'No answer from the copilot' }));
+    $('setMsg').textContent = r.text || ''; $('setSave').disabled = false;
+    if (!r.ok || !r.restart) return;
+    // wait for the copilot to come back, then reload the app with the new settings
+    $('setSave').disabled = true;
+    await new Promise(ok => setTimeout(ok, 1500));
+    for (let i = 0; i < 40; i++) { if (await fetch('/api/health').then(x => x.ok).catch(() => false)) return location.reload(); await new Promise(ok => setTimeout(ok, 500)); }
+    $('setMsg').textContent = 'The copilot did not come back: start it again from its shortcut.';
+  };
+  fetch('/api/settings').then(r => r.ok ? r.json() : null).then(s => { if (s?.firstRun && !localStorage.getItem('settingsSeen')) { localStorage.setItem('settingsSeen', '1'); openSettings(); } }).catch(() => {});
 }
 let healthMsg = ''; // the answer of the last "Install the helper", kept across the 5 s redraws
 drawHealth(); setInterval(drawHealth, 5000);
