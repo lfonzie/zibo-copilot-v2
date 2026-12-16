@@ -19,6 +19,7 @@ The maintainer is not a programmer. Explain changes in plain Portuguese (pt-BR),
 - Run `npm test` and `npm run check` before every commit. Add a test in `test/` for new pure logic.
 - When a change is ready and tests pass: commit, push and merge to main right away; do not pile up changes.
 - A task is only done when it is running and checked in the simulator. Changes to datarefs, commands, checklists or flows need a check in X-Plane with the Zibo loaded; if that cannot be done in the session, say so clearly and list what the owner must test.
+- Model usage rule: routine threads and subagents (fixes, measurements, publishing, checks) use Sonnet; Opus only for architecture and hard diagnosis. This does not reduce the number of threads.
 
 ## Useful commands
 
