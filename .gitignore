@@ -7,3 +7,4 @@ cache/
 Thumbs.db
 access-code.txt
 runtime/
+.claude/settings.local.json
