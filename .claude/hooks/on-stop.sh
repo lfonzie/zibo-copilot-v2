@@ -2,7 +2,7 @@
 # Stop hook: Claude cannot finish while scripts/check.sh fails (exit 2 sends it back with the output).
 # Gives up after 3 failed tries so an impossible check cannot trap the session.
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 2
-tries_file="${TMPDIR:-/tmp}/zibo-copilot-check.tries"
+tries_file="${TMPDIR:-/tmp}/zibo-copilot-check.$(printf %s "$PWD" | cksum | cut -d" " -f1).tries"
 if out=$(bash scripts/check.sh 2>&1); then
   rm -f "$tries_file"
   echo "check ok"

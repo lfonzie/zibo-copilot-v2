@@ -16,7 +16,12 @@
       "Edit(/.claude/hooks/**)",
       "Edit(/.claude/settings*.json)",
       "Edit(/scripts/check.sh)",
-      "Edit(/test/acceptance/**)"
+      "Edit(/test/acceptance/**)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git branch -D*)",
+      "Bash(git checkout .*)",
+      "Bash(git checkout -f*)"
     ]
   },
   "hooks": {
@@ -25,8 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.sh"],
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.sh\"",
             "timeout": 300
           }
         ]
